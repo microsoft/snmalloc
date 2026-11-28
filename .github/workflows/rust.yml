@@ -71,6 +71,23 @@ jobs:
     - name: Run tests
       run: cargo test ${{ matrix.release.flag }} --all ${{ matrix.features.args }}
 
+  allocator-api-compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - rust: "1.85.0"
+            args: ""
+          - rust: "1.100.0"
+            args: "--features allocator-api"
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Select Rust toolchain
+      run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+    - name: Run tests
+      run: cargo +${{ matrix.rust }} test -p snmalloc-rs ${{ matrix.args }}
+
   publish-scan:
     runs-on: ubuntu-latest
     name: publish-scan

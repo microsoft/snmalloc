@@ -27,6 +27,9 @@
 //! ```
 extern crate snmalloc_sys as ffi;
 
+#[cfg(feature = "allocator-api")]
+use core::alloc::{AllocError, Allocator};
+
 use core::{
     alloc::{GlobalAlloc, Layout},
     ptr::NonNull,
@@ -149,6 +152,33 @@ unsafe impl GlobalAlloc for SnMalloc {
     }
 }
 
+#[cfg(feature = "allocator-api")]
+unsafe impl Allocator for SnMalloc {
+    #[inline(always)]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.alloc_aligned(layout)
+            .map(|ptr| NonNull::slice_from_raw_parts(ptr, layout.size()))
+            .ok_or(AllocError)
+    }
+
+    #[inline(always)]
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        if layout.size() != 0 {
+            unsafe { self.dealloc(ptr.as_ptr(), layout) };
+        }
+    }
+
+    #[inline(always)]
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if layout.size() == 0 {
+            return self.allocate(layout);
+        }
+        NonNull::new(unsafe { self.alloc_zeroed(layout) })
+            .map(|ptr| NonNull::slice_from_raw_parts(ptr, layout.size()))
+            .ok_or(AllocError)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +262,18 @@ mod tests {
             alloc.dealloc(ptr, layout);
             assert!(usz >= 8);
         }
+    }
+
+    #[cfg(feature = "allocator-api")]
+    #[test]
+    fn standard_vec() {
+        extern crate alloc;
+
+        let mut values = alloc::vec::Vec::new_in(SnMalloc);
+        values.extend(0..128);
+        values.reserve(256);
+        values.truncate(7);
+        values.shrink_to_fit();
+        assert_eq!(values.as_slice(), &[0, 1, 2, 3, 4, 5, 6]);
     }
 }

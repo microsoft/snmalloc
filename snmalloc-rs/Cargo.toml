@@ -17,6 +17,7 @@ snmalloc-sys = { version = "0.7.6", path = "snmalloc-sys", default-features = fa
 
 [features]
 default = ["snmalloc-sys/build_cmake", "snmalloc-sys/usewait-on-address"]
+allocator-api = []
 build_cc = ["snmalloc-sys/build_cc"]
 qemu = ["snmalloc-sys/qemu"]
 debug = ["snmalloc-sys/debug"]
