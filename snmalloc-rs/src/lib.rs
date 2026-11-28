@@ -169,7 +169,7 @@ mod tests {
             // Test reallocation
             let ptr = alloc.alloc(layout);
             let ptr = alloc.realloc(ptr, layout, 16);
-            alloc.dealloc(ptr, layout);
+            alloc.dealloc(ptr, Layout::from_size_align(16, 8).unwrap());
 
             // Test large allocation
             let large_layout = Layout::from_size_align(1 << 20, 32).unwrap();
@@ -207,7 +207,7 @@ mod tests {
 
             let ptr = alloc.alloc(layout);
             let ptr = alloc.realloc(ptr, layout, 16);
-            alloc.dealloc(ptr, layout);
+            alloc.dealloc(ptr, Layout::from_size_align(16, 8).unwrap());
         }
     }
 
