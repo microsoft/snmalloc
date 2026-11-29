@@ -36,6 +36,7 @@ There are the following features defined in this crate:
 - `check-loads`: Enable check loads feature.
 - `pageid`: Enable page ID feature.
 - `gwp-asan`: Enable GWP-ASan integration. Requires `SNMALLOC_GWP_ASAN_INCLUDE_PATH` and `SNMALLOC_GWP_ASAN_LIBRARY_PATH`.
+- `allocator-api`: Implement `core::alloc::Allocator` (requires Rust 1.100 or newer).
 
 ## Build Configuration
 
