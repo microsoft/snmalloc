@@ -10,6 +10,16 @@ namespace snmalloc
     auto end = pointer_offset(base, length);
     base = pointer_align_up(base, bits::one_at_bit(MIN_BITS));
     end = pointer_align_down(end, bits::one_at_bit(MIN_BITS));
+
+    /*
+     * The aligned range can be empty if the original range is smaller than a
+     * minimum-sized block, or if its ends round towards each other.  In that
+     * case there is nothing to add, and computing the difference would
+     * underflow `length` and make the loop below walk outside the range.
+     */
+    if (!(base < end))
+      return;
+
     length = pointer_diff(base, end);
 
     bool first = true;
