@@ -51,5 +51,13 @@ jobs:
             //snmalloc-rs/snmalloc-sys:snmalloc_sys \
             //snmalloc-rs/snmalloc-sys:snmalloc_sys_profiling
 
+      - name: "Bazel build :: C++ allocator shims"
+        run: |
+          bazel build -c opt \
+            //:snmalloc \
+            //:snmalloc-profile \
+            //:snmalloc-rs \
+            //:snmalloc-rs-profile
+
       - name: "Bazel test :: snmalloc-rs integration tests"
         run: bazel test //snmalloc-rs:all

@@ -286,16 +286,10 @@ namespace snmalloc::profile
     SamplerGlobals::pool().release(sample);
   }
 
-  /**
-   * Finish publishing a sample whose Poisson decision was made before the
-   * main-heap allocation. This does not touch a sampler countdown.
-   */
   template<typename Config>
-  SNMALLOC_FAST_PATH_INLINE void finalize_prepared_alloc(
+  SNMALLOC_SLOW_PATH void finalize_prepared_alloc_in_slot(
     void* p, size_t requested, size_t allocated, SampledAlloc* sample) noexcept
   {
-    if (sample == nullptr)
-      return;
     if (p == nullptr)
     {
       cancel_prepared_alloc(sample);
@@ -328,6 +322,29 @@ namespace snmalloc::profile
     SamplerGlobals::list().push(sample);
     ReentrancyGuard broadcast_guard;
     AllocationSampleList::global().broadcast(*sample);
+  }
+
+  /**
+   * Finish publishing a sample whose Poisson decision was made before the
+   * main-heap allocation. This does not touch a sampler countdown.
+   */
+  template<typename Config>
+  SNMALLOC_FAST_PATH_INLINE void finalize_prepared_alloc(
+    void* p, size_t requested, size_t allocated, SampledAlloc* sample) noexcept
+  {
+    if (sample == nullptr)
+      return;
+    if constexpr (!config_has_profile_slot_v<Config>)
+    {
+      // Configs without profile slots have nowhere to keep the sample.
+      UNUSED(p, requested, allocated);
+      cancel_prepared_alloc(sample);
+      return;
+    }
+    else
+    {
+      finalize_prepared_alloc_in_slot<Config>(p, requested, allocated, sample);
+    }
   }
 
   /**

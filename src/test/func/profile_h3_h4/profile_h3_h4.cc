@@ -270,10 +270,13 @@ namespace
   {
     std::cout << "test_default_config_compiletime_noop\n";
 
+#if !defined(SNMALLOC_PROFILE_REFILL_SAMPLING) || \
+  defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
     static_assert(
       !config_has_profile_slot_v<snmalloc::Config>,
       "default Config must remain free of LazyArrayClientMetaDataProvider<"
       "ProfileSlot>");
+#endif
 
     drain_global_sampled_list();
     void* p = snmalloc::libc::malloc(64);

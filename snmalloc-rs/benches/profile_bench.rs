@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 
-use snmalloc_rs::SnMalloc;
+use snmalloc_rs::{HeapProfile, SnMalloc};
+
+#[global_allocator]
+static GLOBAL: SnMalloc = SnMalloc;
 
 const BATCH: usize = 64;
 
@@ -73,6 +76,9 @@ fn apply_variant(v: Variant) {
     }
 }
 
+/// One variant per process. A rate change does not redraw a thread's
+/// existing countdown, so running variants back to back would let one
+/// variant inherit the previous variant's countdown.
 fn variants() -> Vec<Variant> {
     if !cfg!(feature = "profiling") {
         return vec![Variant::ProfileOff];
@@ -86,11 +92,10 @@ fn variants() -> Vec<Variant> {
             "unknown SNMALLOC_PROFILE_BENCH_VARIANT={other}; \
              expected disabled, inactive, or active"
         ),
-        Err(_) => vec![
-            Variant::ProfileOff,
-            Variant::ProfileOnInactive,
-            Variant::ProfileOnActive,
-        ],
+        Err(_) => panic!(
+            "set SNMALLOC_PROFILE_BENCH_VARIANT to disabled, inactive, or \
+             active; run each variant in its own process"
+        ),
     }
 }
 
@@ -196,6 +201,11 @@ fn print_report() {
     eprintln!();
     eprintln!("==== profile_bench summary ====");
     eprintln!("Compiled design: {}", design_label());
+    let freed_samples: u64 = HeapProfile::lifetime_histogram().iter().sum();
+    eprintln!("Sampled allocations freed during run: {freed_samples}");
+    if variants() == [Variant::ProfileOnActive] {
+        assert!(freed_samples > 0, "the active variant took no samples");
+    }
     eprintln!("Detailed numbers (mean ns / element, with confidence intervals)");
     eprintln!("are in target/criterion/*/new/estimates.json.");
     eprintln!("Key ratio to inspect:");

@@ -8,10 +8,13 @@ concurrency:
 
 # Controls when the workflow will run
 on:
+  # Triggers the workflow on push or pull request events but only for the master branch
   push:
     branches: [ main ]
   pull_request:
     branches: [ main, snmalloc1 ]
+
+  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
 env:
@@ -92,6 +95,12 @@ jobs:
               -DCMAKE_CXX_COMPILER=clang++
               -DSNMALLOC_PROFILE=ON
             build-only: true
+          - os: "ubuntu-24.04"
+            variant: "Profile Refill Sampling"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_PROFILE=ON
+              -DSNMALLOC_PROFILE_REFILL_SAMPLING=ON
           - os: "ubuntu-22.04"
             variant: "clang libstdc++ (Build only)"
             build-type: Release

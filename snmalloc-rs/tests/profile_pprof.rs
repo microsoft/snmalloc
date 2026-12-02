@@ -2,6 +2,7 @@
 
 use snmalloc_rs::{HeapProfile, SnMalloc, Weight};
 use std::alloc::{GlobalAlloc, Layout};
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const RATE: usize = 512;
@@ -263,32 +264,93 @@ fn write_pprof_empty_snapshot() {
     assert_eq!(decoded.period, None);
 }
 
-#[test]
-fn pprof_inuse_space_matches_tcmalloc_weight_identity() {
-    let _lock = workload_lock();
+/// Allocate `n` objects of `size` bytes on a fresh thread at `rate`, then
+/// compare the pprof estimates with the live heap they describe. Only
+/// samples of these objects are counted, so other live samples in the
+/// process do not matter.
+fn check_inuse_estimates(size: usize, rate: usize, n: usize) {
     let a = SnMalloc::new();
-    if !a.profiling_supported() {
+    let saved = a.sampling_rate();
+    a.set_sampling_rate(rate);
+
+    // A fresh thread draws its countdowns at `rate`.
+    let ptrs: Vec<usize> = std::thread::spawn(move || {
+        let a = SnMalloc::new();
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        (0..n)
+            .map(|_| {
+                // SAFETY: non-zero layout; freed below with the same layout.
+                let p = unsafe { a.alloc(layout) };
+                assert!(!p.is_null());
+                p as usize
+            })
+            .collect()
+    })
+    .join()
+    .unwrap();
+
+    let live: HashSet<usize> = ptrs.iter().copied().collect();
+    let samples: Vec<_> = a
+        .snapshot()
+        .samples()
+        .iter()
+        .filter(|s| live.contains(&(s.alloc_ptr as usize)))
+        .cloned()
+        .collect();
+    let taken = samples.len();
+    let allocated = samples.first().map_or(0, |s| s.allocated_size);
+    let snap = HeapProfile::from_samples(samples);
+
+    let mut buf: Vec<u8> = Vec::new();
+    snap.write_pprof(&mut buf, Weight::Allocated).unwrap();
+    let decoded = decode_profile(&buf);
+
+    // The weight sum has relative SD of about 1/sqrt(samples).
+    let expected_samples = (n * size) as f64 / rate as f64;
+    let tolerance = 6.0 / expected_samples.sqrt();
+    let check = |what: &str, got: f64, want: f64| {
+        let ratio = got / want;
+        assert!(
+            (ratio - 1.0).abs() <= tolerance,
+            "{size} B: {what} estimate {got:.0}, live {want:.0} \
+             (ratio {ratio:.3}, allowed +/-{tolerance:.3}, {taken} samples)"
+        );
+    };
+    check("objects", decoded.inuse_objects_total as f64, n as f64);
+    check(
+        "space",
+        decoded.inuse_space_total as f64,
+        (n * allocated) as f64,
+    );
+    check(
+        "requested bytes",
+        snap.total_requested_bytes() as f64,
+        (n * size) as f64,
+    );
+
+    let layout = Layout::from_size_align(size, 8).unwrap();
+    for p in ptrs {
+        // SAFETY: allocated above with `layout` and not yet freed.
+        unsafe { a.dealloc(p as *mut u8, layout) };
+    }
+    a.set_sampling_rate(saved);
+}
+
+#[test]
+fn pprof_inuse_estimates_match_live_heap() {
+    let _lock = workload_lock();
+    if !SnMalloc::new().profiling_supported() {
         return;
     }
 
-    let (snap, cleanup) = run_workload(50);
-
-    let mut buf: Vec<u8> = Vec::new();
-    snap.write_pprof(&mut buf, Weight::Allocated)
-        .expect("Vec<u8> write is infallible");
-
-    let decoded = decode_profile(&buf);
-    let expected: u128 = snap
-        .samples()
-        .iter()
-        .map(|s| {
-            (s.weight as u128).saturating_mul(s.allocated_size as u128)
-                / (s.requested_size as u128 + 1)
-        })
-        .sum();
-    assert_eq!(decoded.inuse_space_total as u128, expected);
-
-    cleanup();
+    // 8 and 40 are not size-class sizes. The 8 B case takes about 6,250
+    // samples (12,500 with refill sampling, which debits 16 B objects), so
+    // its +/-7.6% bound catches a divisor of `requested_size + 1` (-11%),
+    // and stays under the sample pool's 16,384 nodes.
+    check_inuse_estimates(8, 1024, 800_000);
+    check_inuse_estimates(40, 1024, 100_000);
+    check_inuse_estimates(64, 1024, 80_000);
+    check_inuse_estimates(4096, 16 * 1024, 20_000);
 }
 
 #[cfg(feature = "symbolicate")]

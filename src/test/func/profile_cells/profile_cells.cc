@@ -30,7 +30,7 @@ int main()
   }
 
   snmalloc::profile::SampledAlloc* exact_sample =
-    exact.prepare_small_sample(exact_class, 64);
+    exact.prepare_small_sample(exact_class, 64, 64);
   if (exact_sample == nullptr)
   {
     std::cerr << "exact-zero sample was not retained\n";
@@ -62,7 +62,7 @@ int main()
   exact.debug_set_small_countdown(exact_class, 64);
   exact.debit(exact_class, 64, 1);
   snmalloc::profile::SampledAlloc* failed_sample =
-    exact.prepare_small_sample(exact_class, 64);
+    exact.prepare_small_sample(exact_class, 64, 64);
   snmalloc::profile::finalize_prepared_alloc<snmalloc::Config>(
     nullptr, 64, 64, exact.take_main_sample());
   if (
@@ -93,9 +93,11 @@ int main()
     std::cerr << "disabled sampler was not parked\n";
     return 1;
   }
+  // Refills while disabled debit the parked countdown.
+  disabled.debit(exact_class, 64, 100);
   snmalloc::profile::Sampler::set_sampling_rate(64);
   disabled.debug_seed_small(exact_class);
-  if (disabled.debug_small_countdown(exact_class) == INT64_MAX / 2)
+  if (disabled.debug_small_countdown(exact_class) > (int64_t{1} << 32))
   {
     std::cerr << "re-enabled sampler stayed parked\n";
     return 1;

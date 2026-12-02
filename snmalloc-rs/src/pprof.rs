@@ -217,8 +217,8 @@ fn hex_addr(addr: usize) -> String {
 /// Cumulative `alloc_*` axes are omitted because a live snapshot does not
 /// contain allocation history. Object and byte values use the sampler's
 /// requested-byte Poisson weight:
-/// `objects = weight / (requested_size + 1)` and
-/// `space = weight * allocated_size / (requested_size + 1)`.
+/// `objects = weight / requested_size` (rounded) and
+/// `space = weight * allocated_size / requested_size`.
 ///
 /// `default_sample_type` is `inuse_space`. `period_type` is
 /// `("space", "bytes")`, and `period` is the interval captured with the
@@ -377,12 +377,23 @@ pub(crate) fn write_pprof<W: Write>(
     w.write_all(&out)
 }
 
+// The sampler debits exactly `requested_size` per allocation (tcmalloc
+// debits `requested_size + 1`, hence its divisor), so dividing the weight by
+// `requested_size` is the unbiased estimate. Round to nearest so samples of
+// large objects are not floored to zero.
 fn sample_object_weight(s: &BtSample) -> u128 {
-    (s.weight as u128) / (s.requested_size as u128 + 1)
+    if s.requested_size == 0 {
+        return 0;
+    }
+    let r = s.requested_size as u128;
+    ((s.weight as u128) + r / 2) / r
 }
 
 fn sample_allocated_weight(s: &BtSample) -> u128 {
-    (s.weight as u128).saturating_mul(s.allocated_size as u128) / (s.requested_size as u128 + 1)
+    if s.requested_size == 0 {
+        return 0;
+    }
+    (s.weight as u128).saturating_mul(s.allocated_size as u128) / (s.requested_size as u128)
 }
 
 #[cfg(test)]
@@ -427,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn inuse_axes_use_tcmalloc_requested_byte_identity() {
+    fn inuse_axes_divide_weight_by_requested_size() {
         let p = HeapProfile::from_samples(vec![
             BtSample {
                 alloc_ptr: core::ptr::null(),
@@ -448,8 +459,8 @@ mod tests {
         write_pprof(&p, Weight::Allocated, &mut buf).unwrap();
 
         let (objects, space) = decode_inuse_sums(&buf);
-        let expected_objects = 4096 / 65 + 8192 / 101;
-        let expected_space = 4096 * 64 / 65 + 8192 * 128 / 101;
+        let expected_objects = (4096 + 32) / 64 + (8192 + 50) / 100;
+        let expected_space = 4096 * 64 / 64 + 8192 * 128 / 100;
         assert_eq!(objects, expected_objects);
         assert_eq!(space, expected_space);
     }
@@ -467,7 +478,7 @@ mod tests {
         write_pprof(&p, Weight::Requested, &mut buf).unwrap();
 
         let (_, space) = decode_inuse_sums(&buf);
-        assert_eq!(space, 8192 * 128 / 101);
+        assert_eq!(space, 8192 * 128 / 100);
     }
 
     fn decode_inuse_sums(buf: &[u8]) -> (i64, i64) {

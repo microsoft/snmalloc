@@ -65,9 +65,11 @@ namespace
   {
     std::cout << "test_sampler_distribution\n";
     Sampler s;
-    constexpr size_t T = 512 * 1024;
+    // Each weight is about T, so the weight sum has relative SD
+    // 1/sqrt(samples). About 3900 samples puts the 10% bound below at 6 SD.
+    constexpr size_t T = 64 * 1024;
     constexpr size_t R = 64;
-    constexpr size_t N = 4'000'000; // ~244 MiB; expected ~488 samples
+    constexpr size_t N = 4'000'000;
     Sampler::set_sampling_rate(T);
 
     size_t sample_count = 0;
@@ -93,7 +95,7 @@ namespace
     std::cout << "    weight_sum=" << weight_sum
               << "  total_request_bytes=" << total_bytes << "\n";
 
-    // Expected within +/- 25% (3-sigma at this N is ~14%; loose for CI noise).
+    // Poisson count: SD is about 1.6% here, so 25% is far outside noise.
     check(
       sample_count > static_cast<size_t>(expected_samples * 0.75),
       "sample count not pathologically low");
@@ -101,7 +103,6 @@ namespace
       sample_count < static_cast<size_t>(expected_samples * 1.25),
       "sample count not pathologically high");
 
-    // Weight sum should equal total bytes within ~5%.
     const double weight_err =
       std::fabs(static_cast<double>(weight_sum) - total_bytes) / total_bytes;
     std::cout << "    weight error = " << (weight_err * 100.0) << "%\n";
@@ -532,6 +533,29 @@ namespace
     check(e2 < 0.25, "phase2 weight unbiased within 25%");
   }
 
+  // The first sample after a rate change was drawn at the old rate, so it
+  // must be weighted with the old rate.
+  void test_rate_change_weights_with_drawn_rate()
+  {
+    std::cout << "test_rate_change_weights_with_drawn_rate\n";
+    Sampler s;
+    constexpr size_t R = 64;
+    Sampler::set_sampling_rate(R);
+    for (size_t i = 0; i < 1000 && !s.record_alloc(R); ++i)
+    {
+    }
+
+    Sampler::set_sampling_rate(size_t{1} << 30);
+    bool fired = false;
+    for (size_t i = 0; i < 100000 && !fired; ++i)
+      fired = s.record_alloc(R);
+    check(fired, "countdown drawn at the old rate fires");
+    std::cout << "    weight=" << s.last_weight() << "\n";
+    check(
+      s.last_weight() < 1024 * 1024,
+      "weight uses the rate that drew the countdown");
+  }
+
   void test_disable_then_reenable_redraws()
   {
     std::cout << "test_disable_then_reenable_redraws\n";
@@ -579,6 +603,7 @@ int main(int argc, char** argv)
   test_sampler_bootstrap();
   test_sampler_distribution();
   test_rate_change();
+  test_rate_change_weights_with_drawn_rate();
   test_disable_then_reenable_redraws();
 
   // End-to-end last: leaves a node on the global list.

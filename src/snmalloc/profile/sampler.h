@@ -76,11 +76,13 @@ namespace snmalloc::profile
       return rate;
     }
 
-    /// One node pool per process.
+    /// One node pool per process. Never destroyed: profile slots point into
+    /// it, and frees can still run during static destruction.
     static NodePool<>& pool() noexcept
     {
-      static NodePool<> p;
-      return p;
+      alignas(NodePool<>) static unsigned char storage[sizeof(NodePool<>)];
+      static NodePool<>* p = new (storage) NodePool<>();
+      return *p;
     }
 
     /// One list of live samples per process.
@@ -203,8 +205,8 @@ namespace snmalloc::profile
 
     /**
      * Set the global mean sampling interval in bytes; 0 disables sampling.
-     * Per-thread countdowns are not redrawn, so a change takes effect at each
-     * thread's next slow-path entry.
+     * Per-thread countdowns are not redrawn, so a new rate takes effect after
+     * each thread's next sample (or within 64 KiB when re-enabling).
      */
     static void set_sampling_rate(size_t bytes) noexcept
     {
@@ -269,12 +271,14 @@ namespace snmalloc::profile
       // The allocation crossed the sampled byte at `-counter` bytes of
       // overshoot. This is tcmalloc's T + k - f identity, which simplifies
       // to T - counter after the request has been subtracted.
+      // The countdown was drawn with the previous rate, so weight with it.
+      const uint64_t drawn = interval_at_capture_;
       const uint64_t overshoot =
         hot_.bytes_until_sample < 0 ?
         static_cast<uint64_t>(-(hot_.bytes_until_sample + 1)) + 1 :
         0;
       weight_ =
-        overshoot > UINT64_MAX - rate ? UINT64_MAX : rate + overshoot;
+        overshoot > UINT64_MAX - drawn ? UINT64_MAX : drawn + overshoot;
       interval_at_capture_ = rate;
 
       // Start beyond this allocation. The weight above represents all sample
@@ -298,7 +302,7 @@ namespace snmalloc::profile
       node->requested_size.store(requested_size, std::memory_order_relaxed);
       node->allocated_size.store(allocated_size, std::memory_order_relaxed);
       node->weight = weight_;
-      node->sample_interval_at_capture = interval_at_capture_;
+      node->sample_interval_at_capture = drawn;
       node->tid = current_tid();
 
       // Skip one frame so this function does not appear in the trace.

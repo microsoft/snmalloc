@@ -55,8 +55,8 @@ namespace snmalloc::profile
    * updated later by in-place realloc.
    *
    * `weight` is in bytes of request. At dump time:
-   *   allocated bytes = weight * allocated_size / (requested_size + 1)
-   *   object count    = weight / (requested_size + 1)
+   *   allocated bytes = weight * allocated_size / requested_size
+   *   object count    = weight / requested_size
    *
    * `sample_interval_at_capture` is the rate that was in force when this
    * sample fired, kept per node so a later rate change cannot reweight

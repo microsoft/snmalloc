@@ -810,9 +810,8 @@ impl HeapProfile {
     ///
     /// Cumulative `alloc_*` axes are intentionally absent: a live snapshot
     /// cannot report allocation history. Objects are weighted by
-    /// `weight / (requested_size + 1)` and space by
-    /// `weight * allocated_size / (requested_size + 1)`, matching
-    /// tcmalloc's requested-byte Poisson identity. The preferred sample
+    /// `weight / requested_size` and space by
+    /// `weight * allocated_size / requested_size`. The preferred sample
     /// type is `inuse_space`; the pprof period is captured when the snapshot
     /// is taken.
     ///

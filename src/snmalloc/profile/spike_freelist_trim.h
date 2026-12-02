@@ -37,6 +37,23 @@ namespace snmalloc::profile::spike
       return node;
     }
 
+    /**
+     * Refill debits whole objects, so the sampler's weight is in size-class
+     * bytes. Every estimator divides weight by `requested_size`, so rescale
+     * the weight to bytes of request, using this sample's request as the
+     * size of every object it stands for.
+     */
+    static void to_requested_units(
+      SampledAlloc* node, size_t requested, size_t object_size) noexcept
+    {
+      if (node == nullptr || requested == 0 || requested >= object_size)
+        return;
+      const uint64_t w = node->weight;
+      node->weight = (w / object_size) * requested +
+        (w % object_size) * requested / object_size;
+      node->requested_size.store(requested, std::memory_order_relaxed);
+    }
+
     static void seed(Sampler& sampler, int64_t& countdown) noexcept
     {
       if (sampler.debug_initialized())
@@ -49,12 +66,10 @@ namespace snmalloc::profile::spike
         return;
       }
 
-      if (countdown == 0 || countdown == INT64_MAX / 2)
-      {
-        countdown = 0;
-        (void)sampler.record_alloc_from_namespace_tls(
-          0, 0, 0, countdown, false);
-      }
+      // An unseeded sampler's countdown holds no draw, only the disabled
+      // sentinel minus whatever was debited from it.
+      countdown = 0;
+      (void)sampler.record_alloc_from_namespace_tls(0, 0, 0, countdown, false);
     }
 
   public:
@@ -87,7 +102,9 @@ namespace snmalloc::profile::spike
     }
 
     SampledAlloc* prepare_small_sample(
-      smallsizeclass_t sizeclass, size_t object_size) noexcept
+      smallsizeclass_t sizeclass,
+      size_t object_size,
+      size_t requested) noexcept
     {
 #ifndef SNMALLOC_PROFILE_SECONDARY_STORAGE
       if (pending_main_sample_ != nullptr)
@@ -101,7 +118,10 @@ namespace snmalloc::profile::spike
       countdown -= static_cast<int64_t>(object_size);
       const bool fired = sampler.record_alloc_from_namespace_tls(
         0, object_size, object_size, countdown, false);
-      return fired ? retain_sample(sampler.last_sample()) : nullptr;
+      if (!fired)
+        return nullptr;
+      to_requested_units(sampler.last_sample(), requested, object_size);
+      return retain_sample(sampler.last_sample());
     }
 
     SampledAlloc*
@@ -151,4 +171,21 @@ namespace snmalloc::profile::spike
   };
 
   inline thread_local RefillSampler refill_sampler;
+
+  /**
+   * Objects to take from a slab at refill: the ordinary prefix plus any
+   * prepared sample, and never fewer than one. A zero prefix with no sample
+   * happens when the next sample point falls inside the first object but no
+   * node could be prepared, for example because the node pool is empty. The
+   * refill still has to return an object; the countdown goes negative and the
+   * next refill takes the sample.
+   */
+  [[nodiscard]] constexpr uint16_t
+  refill_transfer_count(size_t limit, size_t sample_count) noexcept
+  {
+    const size_t count = limit + sample_count;
+    if (count == 0)
+      return 1;
+    return count < UINT16_MAX ? static_cast<uint16_t>(count) : UINT16_MAX;
+  }
 } // namespace snmalloc::profile::spike

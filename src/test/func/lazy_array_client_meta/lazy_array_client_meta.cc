@@ -173,6 +173,45 @@ static void test_get_allocates_and_is_stable()
   }
 }
 
+static void test_release_recycles_zeroed()
+{
+  constexpr size_t slab_object_count = 16;
+
+  Storage a{};
+  Provider::get(&a, 5, slab_object_count) = 0xabcdULL;
+  auto* first = a.backing.load(snmalloc::stl::memory_order_relaxed);
+
+  Provider::release(&a, slab_object_count);
+  if (a.backing.load(snmalloc::stl::memory_order_relaxed) != nullptr)
+  {
+    std::cout << "Failed: release() left the backing pointer attached"
+              << std::endl;
+    abort();
+  }
+
+  // Releasing an empty slab is a no-op.
+  Provider::release(&a, slab_object_count);
+
+  Storage b{};
+  auto& slot = Provider::get(&b, 5, slab_object_count);
+  if (b.backing.load(snmalloc::stl::memory_order_relaxed) != first)
+  {
+    std::cout << "Failed: install() did not reuse the released array"
+              << std::endl;
+    abort();
+  }
+  for (size_t i = 0; i < slab_object_count; i++)
+  {
+    if (Provider::get(&b, i, slab_object_count) != 0)
+    {
+      std::cout << "Failed: reused backing array is not zeroed" << std::endl;
+      abort();
+    }
+  }
+  slot = 1;
+  Provider::release(&b, slab_object_count);
+}
+
 int main(int argc, char** argv)
 {
   snmalloc::UNUSED(argc, argv);
@@ -182,6 +221,7 @@ int main(int argc, char** argv)
   test_zero_initialised();
   test_no_allocation_before_first_get();
   test_get_allocates_and_is_stable();
+  test_release_recycles_zeroed();
 
   return 0;
 }

@@ -230,12 +230,15 @@ namespace
   {
     std::cout << "test_default_config_compiletime_noop\n";
 
+#if !defined(SNMALLOC_PROFILE_REFILL_SAMPLING) || \
+  defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
     static_assert(
       !config_has_profile_slot_v<snmalloc::Config>,
       "snmalloc::Config is the default StandardConfigClientMeta<"
       "NoClientMetaDataProvider, ...> and must not carry the lazy "
       "SampledAlloc-slot provider; if this fails, the default-build "
       "claim (byte-identical OFF) is at risk.");
+#endif
 
     // It must also be safe to *call* the hook against the default
     // config: a stray invocation (in tests, or one day from an

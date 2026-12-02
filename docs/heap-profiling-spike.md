@@ -31,9 +31,10 @@ go tool pprof -sample_index=space tcmalloc-heap.pb
 ```
 
 The snmalloc profile records `period_type = ("space", "bytes")` and the
-active interval. Its live-space estimate uses the same requested-byte
-identity as tcmalloc:
-`weight * allocated_size / (requested_size + 1)`.
+active interval. Its live-space estimate is
+`weight * allocated_size / requested_size`. tcmalloc divides by
+`requested_size + 1` because its sampler debits one extra byte per
+allocation; snmalloc's does not.
 Stack capture skips the sampler's own frame. In symbolicated pprof output,
 leading `snmalloc::`, `snmalloc_rs::`, `snmalloc_sys::`, and `sn_rust_`
 frames are then removed so the leaf is the application's allocation site.

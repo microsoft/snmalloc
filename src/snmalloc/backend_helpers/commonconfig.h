@@ -112,9 +112,11 @@ namespace snmalloc
    *
    * Installation goes straight to the platform layer, never through the
    * frontend allocator, so it cannot recurse into user `malloc`. Two threads
-   * touching a slab at once are resolved by compare-and-swap, with the loser
-   * decommitting its mapping. There is no portable `Pal::release`, so the
-   * virtual reservation is held for the life of the slab.
+   * touching a slab at once are resolved by compare-and-swap. There is no
+   * portable `Pal::release`, so arrays are never returned to the platform:
+   * `release` puts a slab's array, and `install` puts a race loser's array,
+   * on a free list that later installs reuse. Memory is bounded by the peak
+   * number of slabs holding an array at once.
    */
   template<typename T>
   struct LazyArrayClientMetaDataProvider
@@ -145,13 +147,45 @@ namespace snmalloc
     }
 
     /**
-     * `notify_using` needs a page-aligned base and length when zeroing. Both
-     * it and the matching decommit use this rounded size, so the two stay
-     * balanced.
+     * Arrays are rounded up to a power-of-two number of pages, so any array
+     * on a free list is large enough for every request that maps to it.
      */
-    static constexpr size_t round_to_page(size_t bytes)
+    static constexpr size_t ARRAY_CLASSES = bits::BITS;
+
+    static size_t array_class(size_t slab_object_count)
     {
-      return bits::align_up(bytes, DefaultPal::page_size);
+      const size_t pages = bits::align_up(
+                             bits::max<size_t>(slab_object_count, 1) * sizeof(T),
+                             DefaultPal::page_size) /
+        DefaultPal::page_size;
+      return bits::next_pow2_bits(pages);
+    }
+
+    static size_t array_bytes(size_t cls)
+    {
+      return bits::one_at_bit(cls) * DefaultPal::page_size;
+    }
+
+    /**
+     * A retired array, linked through its first word. Arrays stay committed
+     * while on the list, so the racy read in `MPMCStack::pop` is safe.
+     */
+    struct Retired
+    {
+      stl::Atomic<Retired*> next{nullptr};
+    };
+
+    static_assert(sizeof(Retired) <= DefaultPal::page_size);
+
+    static MPMCStack<Retired, PreZeroed>& retired(size_t cls)
+    {
+      static MPMCStack<Retired, PreZeroed> lists[ARRAY_CLASSES];
+      return lists[cls];
+    }
+
+    static void retire(void* p, size_t cls)
+    {
+      retired(cls).push(new (p, placement_token) Retired());
     }
 
     /**
@@ -162,18 +196,26 @@ namespace snmalloc
     SNMALLOC_SLOW_PATH static T*
     install(StorageType* base, size_t slab_object_count)
     {
-      const size_t raw_bytes = slab_object_count * sizeof(T);
-      const size_t alloc_bytes = round_to_page(raw_bytes);
+      const size_t cls = array_class(slab_object_count);
+      const size_t alloc_bytes = array_bytes(cls);
 
-      void* p = DefaultPal::reserve(alloc_bytes);
-      if (SNMALLOC_UNLIKELY(p == nullptr))
-        return nullptr;
+      void* p = retired(cls).pop();
+      if (p != nullptr)
+      {
+        DefaultPal::template zero<true>(p, alloc_bytes);
+      }
+      else
+      {
+        p = DefaultPal::reserve(alloc_bytes);
+        if (SNMALLOC_UNLIKELY(p == nullptr))
+          return nullptr;
 
-      // YesZero so every slot reads as zero; on Windows this also commits
-      // the pages.
-      if (SNMALLOC_UNLIKELY(
-            !DefaultPal::template notify_using<YesZero>(p, alloc_bytes)))
-        return nullptr;
+        // YesZero so every slot reads as zero; on Windows this also commits
+        // the pages.
+        if (SNMALLOC_UNLIKELY(
+              !DefaultPal::template notify_using<YesZero>(p, alloc_bytes)))
+          return nullptr;
+      }
 
       auto* fresh = static_cast<T*>(p);
       T* expected = nullptr;
@@ -186,10 +228,20 @@ namespace snmalloc
         return fresh;
       }
 
-      // Lost the race: hand our pages back and use the winner's array. The
-      // virtual reservation itself is leaked.
-      DefaultPal::notify_not_using(p, alloc_bytes);
+      retire(p, cls);
       return expected;
+    }
+
+    /**
+     * Called when the slab is handed back to the backend, after every object
+     * on it has been freed. Detaches the array so the reused metadata starts
+     * empty, and keeps the array for a later install.
+     */
+    static void release(StorageType* base, size_t slab_object_count)
+    {
+      T* buf = base->backing.exchange(nullptr, stl::memory_order_acq_rel);
+      if (buf != nullptr)
+        retire(buf, array_class(slab_object_count));
     }
 
     /**

@@ -842,11 +842,11 @@ namespace snmalloc
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
 #  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
       (void)profile::spike::refill_sampler.prepare_small_sample(
-        sizeclass, sizeclass_to_size(sizeclass));
+        sizeclass, sizeclass_to_size(sizeclass), size);
 #  else
       auto* prepared_sample =
         profile::spike::refill_sampler.prepare_small_sample(
-          sizeclass, sizeclass_to_size(sizeclass));
+          sizeclass, sizeclass_to_size(sizeclass), size);
 #  endif
 #endif
       void* result = Config::SecondaryAllocator::allocate(
@@ -916,7 +916,6 @@ namespace snmalloc
 #  else
         const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
 #  endif
-        SNMALLOC_ASSERT(limit != 0 || sample_count != 0);
         uint16_t transferred = 0;
         auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
           domesticate,
@@ -924,9 +923,7 @@ namespace snmalloc
           fast_free_list,
           entropy,
           sizeclass,
-          static_cast<uint16_t>(
-            (limit + sample_count) < UINT16_MAX ? (limit + sample_count) :
-                                                  UINT16_MAX),
+          profile::spike::refill_transfer_count(limit, sample_count),
           transferred);
         profile::spike::refill_sampler.debit(
           sizeclass, sizeclass_to_size(sizeclass), transferred - sample_count);
@@ -1038,7 +1035,6 @@ namespace snmalloc
 #  else
           const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
 #  endif
-          SNMALLOC_ASSERT(limit != 0 || sample_count != 0);
           uint16_t transferred = 0;
           auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
             domesticate,
@@ -1046,9 +1042,7 @@ namespace snmalloc
             fast_free_list,
             entropy,
             sizeclass,
-            static_cast<uint16_t>(
-              (limit + sample_count) < UINT16_MAX ? (limit + sample_count) :
-                                                    UINT16_MAX),
+            profile::spike::refill_transfer_count(limit, sample_count),
             transferred);
           profile::spike::refill_sampler.debit(
             sizeclass, rsize, transferred - sample_count);
@@ -1325,6 +1319,7 @@ namespace snmalloc
 
         // Remove from set of fully used slabs.
         meta->node.remove();
+        meta->release_client_meta(entry.get_sizeclass());
 
         Config::Backend::dealloc_chunk(
           get_backend_local_state(), *meta, p, size, entry.get_sizeclass());
@@ -1425,6 +1420,7 @@ namespace snmalloc
         // TODO delay the clear to the next user of the slab, or teardown so
         // don't touch the cache lines at this point in snmalloc_check_client.
         auto start = clear_slab(meta, sizeclass);
+        meta->release_client_meta(sizeclass_t::from_small_class(sizeclass));
 
         Config::Backend::dealloc_chunk(
           get_backend_local_state(),

@@ -245,7 +245,7 @@ HOST_TXT="${OUT_DIR}/linux-pinned-bench-host.txt"
     echo "cur_freq_kHz:    ${FREQ_ACTUAL_KHZ}"
     echo "boost_setting:   ${BOOST_FILE:-(none)} = ${BOOST_ACTUAL}"
     echo "----"
-    echo "bench_settings:  small=50samples/5s, medium+mixed=200samples/20s (per profile_bench.rs after ticket 86aj0jg36)"
+    echo "bench_settings:  see configure() in profile_bench.rs"
 } > "$HOST_TXT"
 log "wrote host fingerprint to ${HOST_TXT}"
 
@@ -261,19 +261,22 @@ log "running bench (pinned to cpu${CPU}); log → ${LOG_FILE}"
 # shellcheck disable=SC2054
 # (the commas in --preserve-env=HOME,PATH,CARGO_HOME,RUSTUP_HOME are part of
 #  one sudo flag value, not array separators — false positive.)
-BENCH_CMD=(taskset -c "$CPU" \
-    sudo -u "$REAL_USER" --preserve-env=HOME,PATH,CARGO_HOME,RUSTUP_HOME \
-    cargo bench --features profiling --bench profile_bench)
-
+# One process per variant: a rate change does not redraw a running thread's
+# sampling countdown.
 cd "$repo_root"
-
-if [[ $DRY_RUN -eq 1 ]]; then
-    log "DRY: ${BENCH_CMD[*]}"
-else
-    if ! "${BENCH_CMD[@]}" 2>&1 | tee "$LOG_FILE"; then
-        die "cargo bench failed; see ${LOG_FILE}" 3
+: > "$LOG_FILE"
+for VARIANT in disabled inactive active; do
+    BENCH_CMD=(taskset -c "$CPU" \
+        sudo -u "$REAL_USER" \
+        --preserve-env=HOME,PATH,CARGO_HOME,RUSTUP_HOME \
+        env SNMALLOC_PROFILE_BENCH_VARIANT="$VARIANT" \
+        cargo bench --features profiling --bench profile_bench)
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log "DRY: ${BENCH_CMD[*]}"
+    elif ! "${BENCH_CMD[@]}" 2>&1 | tee -a "$LOG_FILE"; then
+        die "cargo bench (${VARIANT}) failed; see ${LOG_FILE}" 3
     fi
-fi
+done
 
 # ---------------------------------------------------------------------------
 # Extract: read target/criterion/{group}/{variant}/new/estimates.json and
@@ -344,7 +347,7 @@ def fmt(x, prec=2):
     return "—" if x is None else f"{x:.{prec}f}"
 
 with open(md_out, "w") as f:
-    f.write("# Linux pinned bench — ticket 86aj0jg36\n\n")
+    f.write("# Linux pinned bench\n\n")
     f.write("Per-allocation latency measured by\n")
     f.write("`snmalloc-rs/benches/profile_bench.rs`.\n")
     f.write("Bench thread pinned via `taskset -c <cpu>` with cpufreq\n")
@@ -377,8 +380,6 @@ with open(md_out, "w") as f:
         r = data["groups"][g].get("ratios_median", {})
         f.write(f"| {g} | {fmt(r.get('ratio_idle'), 4)} | {fmt(r.get('ratio_active'), 4)} |\n")
     f.write("\n")
-    f.write("**Verdict gate** (per ticket 86aj0jg36): if every ratio_idle\n")
-    f.write("and ratio_active is < 1.01, perf ticket 86aj0hfmc closes.\n")
 PY
 fi
 

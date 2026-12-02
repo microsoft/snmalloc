@@ -747,6 +747,39 @@ namespace snmalloc
       return ClientMeta::get(&client_meta_, index);
     }
 
+  private:
+    template<typename CM, typename = void>
+    struct has_release : stl::false_type
+    {};
+
+    template<typename CM>
+    struct has_release<
+      CM,
+      stl::void_t<decltype(CM::release(
+        static_cast<typename CM::StorageType*>(nullptr), size_t{}))>>
+      : stl::true_type
+    {};
+
+  public:
+    /**
+     * Lets the client meta-data provider reclaim anything it attached to this
+     * slab before the slab is handed back to the backend.
+     */
+    void release_client_meta(sizeclass_t sizeclass)
+    {
+      if constexpr (has_release<ClientMeta>::value)
+      {
+        const size_t count = sizeclass.is_small() ?
+          sizeclass_to_slab_object_count(sizeclass.as_small()) :
+          1;
+        ClientMeta::release(&client_meta_, count);
+      }
+      else
+      {
+        UNUSED(sizeclass);
+      }
+    }
+
     static size_t get_client_storage_count(smallsizeclass_t sizeclass)
     {
       auto count = sizeclass_to_slab_object_count(sizeclass);

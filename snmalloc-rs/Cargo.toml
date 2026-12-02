@@ -46,6 +46,10 @@ criterion = { version = "0.5", default-features = false }
 name = "profile_bench"
 harness = false
 
+[[bench]]
+name = "profile_latency"
+harness = false
+
 # Bench for SNMALLOC_STATS=ON.  Installs SnMalloc as `#[global_allocator]`
 # so the FFI thunks holding the counters are exercised.  Run it twice, once
 # without `--features stats` and once with; compare the two.  See the bench

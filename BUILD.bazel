@@ -22,6 +22,10 @@ _COMMON_COPTS = [
         "-fomit-frame-pointer",
         "-ffunction-sections",
     ],
+}) + select({
+    # The ABA-protected stacks need 16-byte compare-and-swap.
+    "@platforms//cpu:x86_64": ["-mcx16"],
+    "//conditions:default": [],
 })
 
 _PROFILE_COPTS = _COMMON_COPTS + select({

@@ -11,6 +11,7 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+
   workflow_dispatch:
 
 env:
@@ -128,6 +129,13 @@ jobs:
       run: cargo build ${{ matrix.release.flag }} --verbose --features profiling
     - name: Run tests (profiling)
       run: cargo test ${{ matrix.release.flag }} --all --features profiling
+    - name: Run tests (profile-refill-sampling)
+      run: cargo test ${{ matrix.release.flag }} -p snmalloc-rs --features profile-refill-sampling
+    - name: Build benches
+      run: |
+        cargo bench --no-run -p snmalloc-rs
+        cargo bench --no-run -p snmalloc-rs --features profiling
+        cargo bench --no-run -p snmalloc-rs --features profile-refill-sampling
 
   publish-scan:
     runs-on: ubuntu-latest
