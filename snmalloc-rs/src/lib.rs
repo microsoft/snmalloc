@@ -200,6 +200,8 @@ pub struct AllocStats {
 ///  `lifetime_buckets_ns` (the lifetime histogram, which
 ///  additionally requires `SNMALLOC_PROFILE` to be on at the
 ///  C++ level for the bucket bumps to fire).
+///  With `profile-secondary-storage`, sampled objects live outside
+///  the size classes and are not in the per-class arrays.
 ///
 /// `Default` is implemented manually rather than derived because
 /// stable Rust's `derive(Default)` doesn't yet cover fixed-size
@@ -225,13 +227,13 @@ pub struct FullAllocStats {
     pub bytes_committed: u64,
     /// Cumulative bytes decommitted back to the OS.
     pub bytes_decommitted_to_os: u64,
-    /// Allocations satisfied entirely on the fast path.
+    /// Small allocations served from a thread's free list.
     pub fast_path_allocs: u64,
-    /// Allocations that fell through to the slow path.
+    /// Small allocations that refilled the free list.
     pub slow_path_allocs: u64,
-    /// Deallocations satisfied entirely on the fast path.
+    /// Small-object frees by the owning thread.
     pub fast_path_deallocs: u64,
-    /// Deallocations routed to a remote allocator.
+    /// Small-object frees by another thread.
     pub remote_deallocs: u64,
     /// Cross-thread message-queue drain count.
     pub message_queue_drains: u64,

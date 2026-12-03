@@ -53,8 +53,7 @@ fn fast_path_alloc_counter_grows() {
     assert!(
         dealloc_delta >= (N as u64) - 10,
         "fast_path_deallocs delta (={}) must rise by at least {} after {} \
-         same-thread allocs+frees (the counter is pre-credited at refill, \
-         so it is measured cumulatively vs `before`)",
+         same-thread allocs+frees",
         dealloc_delta,
         (N as u64) - 10,
         N

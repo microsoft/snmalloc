@@ -787,9 +787,9 @@ namespace snmalloc
         return true;
       }
 
-      template<bool TRACK_LENGTH_ = TRACK_LENGTH>
-      stl::enable_if_t<TRACK_LENGTH_, uint16_t> count() const
+      uint16_t count() const
       {
+        static_assert(TRACK_LENGTH, "count requires TRACK_LENGTH");
         uint16_t result = length[0];
         if constexpr (RANDOM)
           result += length[1];

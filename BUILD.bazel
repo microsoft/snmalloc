@@ -84,7 +84,6 @@ _RUST_SHIM_SRCS = [
     "src/snmalloc/override/rust.cc",
     "src/snmalloc/override/runtime_config.cc",
     "src/snmalloc/override/stats_dump.cc",
-    "src/snmalloc/override/stats_export.cc",
 ]
 
 # Bazel-native Rust shim archive. Mirrors CMake's snmallocshim-rust source

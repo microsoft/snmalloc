@@ -284,16 +284,13 @@ impl BuilderDefine for cc::Build {
     }
 
     fn configure_cpp(&mut self, debug: bool, source_root: &Path) -> &mut Self {
-        // stats_export.cc carries the `snmalloc_get_full_stats` C ABI
-        // symbol consumed by the Rust `SnMalloc::full_stats()` getter.
-        // Compiled into the same archive as rust.cc on the `build_cc`
-        // path so the symbol is available to the Rust binding
-        // regardless of which build backend the consumer picked.
+        // rust.cc also defines `snmalloc_get_full_stats`, the C ABI
+        // behind `SnMalloc::full_stats()`.
         //
         // runtime_config.cc carries the
         // `snmalloc_{set,get}_sample_interval` / `_decay_rate` /
         // `_max_local_cache` C ABI shims backing
-        // `snmalloc::RuntimeConfig`.  Bundled alongside stats_export
+        // `snmalloc::RuntimeConfig`.  Bundled here
         // so the tunables are available on the build_cc path too;
         // the runtime knobs are independent of the `profiling` /
         // `stats` Cargo features and useful in every build flavour.
@@ -306,7 +303,6 @@ impl BuilderDefine for cc::Build {
         // features.
         self.include(source_root.join("src"))
             .file(source_root.join("src/snmalloc/override/rust.cc"))
-            .file(source_root.join("src/snmalloc/override/stats_export.cc"))
             .file(source_root.join("src/snmalloc/override/runtime_config.cc"))
             .file(source_root.join("src/snmalloc/override/stats_dump.cc"))
             .cpp(true)
@@ -955,8 +951,12 @@ fn export_branch_hints_sidecar(config: &BuildConfig) {
                     err
                 );
             } else {
-                // Re-run if the source ever changes.
-                println!("cargo:rerun-if-changed={}", src.display());
+                // Re-run if the source ever changes.  A copy this script made
+                // itself is newer than the build, so watching it would rerun
+                // the build once; its inputs are already watched.
+                if !src.starts_with(&config.out_dir) {
+                    println!("cargo:rerun-if-changed={}", src.display());
+                }
                 println!(
                     "cargo:rustc-env=SNMALLOC_BRANCH_HINTS_JSON={}",
                     dest.display()

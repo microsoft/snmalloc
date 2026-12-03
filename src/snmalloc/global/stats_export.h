@@ -2,7 +2,7 @@
 //
 // Public C ABI for aggregated allocator telemetry: the layout of
 // `struct snmalloc_full_stats` and the `snmalloc_get_full_stats` getter,
-// defined in `src/snmalloc/override/stats_export.cc`.
+// defined in `src/snmalloc/override/stats_export_impl.h`.
 //
 // Only POD types and fixed-width integers appear here, so the layout is stable
 // for the Rust binding in `snmalloc-sys` and for C++ callers that do not want
@@ -79,13 +79,16 @@ extern "C"
    *   `fast_path_allocs` / `slow_path_allocs` / `fast_path_deallocs` /
    *   `remote_deallocs` / `message_queue_drains` /
    *   `cross_thread_messages_received`
-   *     Frontend operation counters, summed over all threads.  Zero unless
-   *     built with SNMALLOC_STATS_BASIC.
+   *     Frontend operation counters, summed over all threads.  The alloc and
+   *     dealloc counts cover small objects only.  Zero unless built with
+   *     SNMALLOC_STATS_BASIC.
    *
    *   `total_live_bytes_by_class[]` / `total_live_count_by_class[]` /
    *   `cumulative_alloc_by_class[]` / `cumulative_dealloc_by_class[]`
    *     Per-size-class totals, indexed by small-object size class.  Zero
-   *     unless built with SNMALLOC_STATS_FULL.
+   *     unless built with SNMALLOC_STATS_FULL.  With
+   *     SNMALLOC_PROFILE_SECONDARY_STORAGE, sampled objects are stored outside
+   *     the size classes and are not counted here.
    *
    *   `lifetime_buckets_ns[]`
    *     Allocation lifetimes bucketed by log2 nanoseconds.  Zero unless built

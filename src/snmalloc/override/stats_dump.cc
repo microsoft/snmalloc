@@ -23,7 +23,7 @@
 
 #include "snmalloc/global/stats_dump.h"
 
-#include "../snmalloc.h"
+#include "../ds/sizeclasstable.h"
 #include "snmalloc/global/stats_export.h"
 
 #include <stdarg.h>

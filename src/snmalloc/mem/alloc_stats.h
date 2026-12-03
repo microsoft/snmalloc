@@ -24,7 +24,8 @@ namespace snmalloc
 {
 #ifdef SNMALLOC_STATS_BASIC
   /**
-   * Per-thread frontend counters, embedded in every `Allocator`.
+   * Per-thread frontend counters, embedded in every `Allocator`.  The
+   * alloc and dealloc counts cover small objects only.
    *
    * Given its own cache line so counter writes do not false-share with
    * neighbouring `Allocator` fields.
@@ -44,7 +45,7 @@ namespace snmalloc
       return *this;
     }
 
-    /// Allocations credited at slab refill (fast + slow).
+    /// Small allocations, fast and slow path.
     stl::Atomic<uint64_t> total_allocs{0};
     /// Slab-refill calls (one per `on_small_refill`).
     stl::Atomic<uint64_t> slow_path_allocs{0};
@@ -56,14 +57,7 @@ namespace snmalloc
         slow_path_allocs.load(stl::memory_order_relaxed);
     }
 
-    /**
-     * Deallocations of objects this allocator owns.
-     *
-     * Credited in advance at slab refill (one per object handed to the fast
-     * free list), not per dealloc.  It therefore over-counts by however many
-     * of those objects another thread ends up freeing; those frees bump
-     * `remote_deallocs` instead.
-     */
+    /// Deallocations of objects this allocator owns.
     stl::Atomic<uint64_t> fast_path_deallocs{0};
     /// Deallocations of objects owned by another allocator, routed through the
     /// remote dealloc cache.
@@ -229,16 +223,12 @@ namespace snmalloc
     on_local_dealloc(sizeclass_t sc_full) noexcept
     {
 #ifdef SNMALLOC_STATS_BASIC
+      if (!sc_full.is_small())
+        return;
       frontend.fast_path_deallocs.fetch_add(1, stl::memory_order_relaxed);
 #  ifdef SNMALLOC_STATS_FULL
-      // Only small sizeclasses are in the histogram.
-      if (sc_full.is_small())
-      {
-        sizeclass.cumulative_dealloc[sc_full.as_small()].fetch_add(
-          1, stl::memory_order_relaxed);
-      }
-#  else
-      UNUSED(sc_full);
+      sizeclass.cumulative_dealloc[sc_full.as_small()].fetch_add(
+        1, stl::memory_order_relaxed);
 #  endif
 #else
       UNUSED(sc_full);
@@ -251,15 +241,12 @@ namespace snmalloc
     on_remote_dealloc(sizeclass_t sc_full) noexcept
     {
 #ifdef SNMALLOC_STATS_BASIC
+      if (!sc_full.is_small())
+        return;
       frontend.remote_deallocs.fetch_add(1, stl::memory_order_relaxed);
 #  ifdef SNMALLOC_STATS_FULL
-      if (sc_full.is_small())
-      {
-        sizeclass.cumulative_dealloc[sc_full.as_small()].fetch_add(
-          1, stl::memory_order_relaxed);
-      }
-#  else
-      UNUSED(sc_full);
+      sizeclass.cumulative_dealloc[sc_full.as_small()].fetch_add(
+        1, stl::memory_order_relaxed);
 #  endif
 #else
       UNUSED(sc_full);

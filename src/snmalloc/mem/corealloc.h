@@ -677,9 +677,6 @@ namespace snmalloc
       auto* fl = &small_fast_free_lists[sizeclass];
       if (SNMALLOC_LIKELY(!fl->empty()))
       {
-        // Fast-path alloc served from the existing free list.  The alloc-count
-        // credit is batched at refill time, so only the per-class live counters
-        // move here (FULL tier only).
         alloc_stats.on_small_alloc_fast(sizeclass);
         auto p = fl->take(key, domesticate);
         return finish_alloc<Conts>(p, size);
@@ -1129,16 +1126,12 @@ namespace snmalloc
        */
       if (SNMALLOC_LIKELY(public_state() == entry.get_remote()))
       {
-        // Local-owner dealloc fast path: this thread owns the slab.
         alloc_stats.on_local_dealloc(entry.get_sizeclass());
         dealloc_cheri_checks(p_tame.unsafe_ptr());
         dealloc_local_object(p_tame, entry);
         return;
       }
 
-      // Cross-allocator dealloc: another thread owns the slab, so this is
-      // routed through the remote dealloc cache.
-      alloc_stats.on_remote_dealloc(entry.get_sizeclass());
       dealloc_remote<CheckInit>(entry, p_tame);
     }
 
@@ -1396,6 +1389,7 @@ namespace snmalloc
         // Check if we have space for the remote deallocation
         if (SNMALLOC_LIKELY(remote_dealloc_cache.reserve_space(entry)))
         {
+          alloc_stats.on_remote_dealloc(entry.get_sizeclass());
           remote_dealloc_cache.template dealloc<sizeof(Allocator)>(
             entry.get_slab_metadata(), p_tame, &entropy);
 #ifdef SNMALLOC_TRACING
@@ -1446,6 +1440,7 @@ namespace snmalloc
             sizeclass_full_to_size(entry.get_sizeclass()),
             address_cast(entry.get_slab_metadata()));
 #endif
+          alloc_stats.on_remote_dealloc(entry.get_sizeclass());
           remote_dealloc_cache.template dealloc<sizeof(Allocator)>(
             entry.get_slab_metadata(), p, &entropy);
 

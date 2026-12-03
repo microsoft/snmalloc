@@ -9,8 +9,6 @@
 
 #include "snmalloc/global/runtime_config.h"
 
-#include "../snmalloc.h"
-
 #ifdef SNMALLOC_PROFILE
 #  include "../profile/sampler.h"
 #endif

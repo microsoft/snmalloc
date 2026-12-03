@@ -21,7 +21,7 @@
 // `snmalloc_get_full_stats` aggregation loop (walks
 // `AllocPool::iterate()`).  This
 // keeps the test self-contained -- the C ABI symbol itself lives in
-// `src/snmalloc/override/stats_export.cc`, which is only compiled into
+// `src/snmalloc/override/stats_export_impl.h`, which is only compiled into
 // the libsnmalloc shims, not the per-test executables.
 
 // This test exercises only the BASIC (FrontendStats) counters and so is
@@ -56,7 +56,7 @@ int main(int /*argc*/, char** /*argv*/)
 namespace
 {
   // Local equivalent of the `snmalloc_get_full_stats` aggregation in
-  // `src/snmalloc/override/stats_export.cc`.  Defined here so the
+  // `src/snmalloc/override/stats_export_impl.h`.  Defined here so the
   // test does not need to link the libsnmalloc-shim TU.
   snmalloc::FrontendStats snapshot()
   {
@@ -138,19 +138,24 @@ int main(int /*argc*/, char** /*argv*/)
   ptrs.clear();
 
   auto after_dealloc = snapshot();
-  // fast_path_deallocs is pre-credited at small_refill (alloc-time
-  // batching, symmetric with fast_path_allocs). The counter therefore
-  // rises during the alloc phase, not the dealloc phase. Measure from
-  // `before` rather than `after_alloc` so the pre-credit lands inside
-  // the measurement window.
   uint64_t dealloc_delta =
-    after_dealloc.fast_path_deallocs - before.fast_path_deallocs;
-  // Each refill pre-credits the dealloc counter by the refill
-  // batch size; N=1000 allocs trigger ~2 refills (~1024 credit
-  // total), and the subsequent N frees do not bump the counter
-  // again. We require the cumulative rise to cover the N frees
-  // that occurred.
-  check_ge(dealloc_delta, N - 10, "fast_path_deallocs delta (1k frees)");
+    after_dealloc.fast_path_deallocs - after_alloc.fast_path_deallocs;
+  check_ge(dealloc_delta, N, "fast_path_deallocs delta (1k frees)");
+
+  // Large objects are not in the alloc counts, so not in the dealloc
+  // counts either.
+  {
+    auto before_large = snapshot();
+    snmalloc::dealloc(snmalloc::alloc(1 << 20));
+    auto after_large = snapshot();
+    if (
+      after_large.fast_path_deallocs != before_large.fast_path_deallocs ||
+      after_large.total_allocs != before_large.total_allocs)
+    {
+      std::cerr << "large alloc/free moved the small-object counters\n";
+      return 1;
+    }
+  }
 
   // --------------------------------------------------------------------
   // Part 2: cross-thread free.
@@ -254,6 +259,73 @@ int main(int /*argc*/, char** /*argv*/)
   }
   std::cout << "fast_path_counters: slow_path_allocs (end) = "
             << after_drain.slow_path_allocs << "\n";
+
+  // --------------------------------------------------------------------
+  // Part 4: frees that are not remote.
+  // --------------------------------------------------------------------
+  // `free(NULL)` is not a remote free.
+  auto before_null = snapshot();
+  for (int i = 0; i < 1000; ++i)
+    snmalloc::dealloc(nullptr);
+  auto after_null = snapshot();
+  if (after_null.remote_deallocs != before_null.remote_deallocs)
+  {
+    std::cerr << "free(NULL) counted as remote: "
+              << after_null.remote_deallocs - before_null.remote_deallocs
+              << "\n";
+    return 1;
+  }
+
+  // A thread whose first call is a free starts on the shared read-only
+  // allocator; the free must be counted once, by its real allocator.
+  void* first = snmalloc::alloc(kCrossObjSize);
+  auto before_first = snapshot();
+  std::thread first_free([first] {
+    snmalloc::dealloc(nullptr);
+    snmalloc::dealloc(first);
+  });
+  first_free.join();
+  auto after_first = snapshot();
+  if (after_first.remote_deallocs - before_first.remote_deallocs != 1)
+  {
+    std::cerr << "first-operation free counted "
+              << after_first.remote_deallocs - before_first.remote_deallocs
+              << " times\n";
+    return 1;
+  }
+
+  // --------------------------------------------------------------------
+  // Part 5: snapshot while new threads join the pool.
+  // --------------------------------------------------------------------
+  // Under TSan this reports a race if the pool walk is not synchronised
+  // with `AllocPool::acquire`.
+  {
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> spawners;
+    for (int i = 0; i < 4; ++i)
+      spawners.emplace_back([&stop] {
+        while (!stop.load(std::memory_order_relaxed))
+        {
+          std::thread t([] { snmalloc::dealloc(snmalloc::alloc(48)); });
+          t.join();
+        }
+      });
+    uint64_t last = 0;
+    for (int k = 0; k < 2000; ++k)
+    {
+      uint64_t now = snapshot().total_allocs;
+      if (now < last)
+      {
+        std::cerr << "total_allocs went backwards: " << last << " -> " << now
+                  << "\n";
+        return 1;
+      }
+      last = now;
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (auto& t : spawners)
+      t.join();
+  }
 
   std::cout << "fast_path_counters: all checks passed\n";
   return 0;

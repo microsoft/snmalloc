@@ -28,7 +28,8 @@ int main()
   samples.snapshot([&](snmalloc::profile::SampledAlloc* s) {
     const size_t requested = s->requested_size.load(std::memory_order_relaxed);
     if (requested != 0)
-      estimate += static_cast<double>(s->weight) / requested;
+      estimate +=
+        static_cast<double>(s->weight) / static_cast<double>(requested);
     n++;
   });
   snmalloc::profile::Sampler::set_sampling_rate(0);

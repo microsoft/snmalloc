@@ -841,7 +841,8 @@ if(NOT SNMALLOC_HEADER_ONLY_LIBRARY)
   # `snmalloc::dump_stats_to_string(std::string&)`.  Formats the output
   # of `snmalloc_get_full_stats`.
   set(STATS_DUMP src/snmalloc/override/stats_dump.cc)
-  set(RUST src/snmalloc/override/rust.cc ${STATS_EXPORT} ${RUNTIME_CONFIG} ${STATS_DUMP})
+  # rust.cc includes stats_export_impl.h, so its stats read the Rust config.
+  set(RUST src/snmalloc/override/rust.cc ${RUNTIME_CONFIG} ${STATS_DUMP})
 
   set(ALLOC ${MALLOC} ${NEW} ${STATS_EXPORT} ${RUNTIME_CONFIG} ${STATS_DUMP})
   set(ALL ${ALLOC} ${MEMCPY})
@@ -850,6 +851,14 @@ if(NOT SNMALLOC_HEADER_ONLY_LIBRARY)
     compile(snmallocshim-static STATIC ${ALLOC})
     target_compile_definitions(snmallocshim-static PRIVATE
             SNMALLOC_STATIC_LIBRARY_PREFIX=${SNMALLOC_STATIC_LIBRARY_PREFIX})
+  endif ()
+
+  if (SNMALLOC_STATIC_LIBRARY AND SNMALLOC_BUILD_TESTING
+      AND SNMALLOC_STATIC_LIBRARY_PREFIX STREQUAL "sn_")
+    # Stats read through the shim must see the shim's own allocator.
+    add_executable(shim-stats_export ${TESTDIR}/shim_stats_export.cc)
+    target_link_libraries(shim-stats_export snmalloc snmallocshim-static)
+    add_test(NAME shim-stats_export COMMAND shim-stats_export)
   endif ()
 
   compile(snmalloc-new-override STATIC ${NEW})

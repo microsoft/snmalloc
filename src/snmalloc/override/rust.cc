@@ -26,6 +26,8 @@
 #  define SNMALLOC_EXPORT
 #endif
 
+#include "stats_export_impl.h"
+
 using namespace snmalloc;
 
 extern "C" SNMALLOC_EXPORT void*

@@ -579,6 +579,22 @@ namespace
       s.debug_bytes_until_sample() > 0,
       "re-enable redraws Exp(rate) instead of using the parked countdown");
   }
+
+  void test_subtract_request_saturates()
+  {
+    std::cout << "test_subtract_request_saturates\n";
+    using snmalloc::profile::subtract_request;
+    check(subtract_request(100, 30) == 70, "plain subtract");
+    check(
+      subtract_request(0, SIZE_MAX) == -INT64_MAX,
+      "huge request clamps to INT64_MAX");
+    check(
+      subtract_request(-1, SIZE_MAX) == INT64_MIN,
+      "huge request from below zero saturates");
+    check(
+      subtract_request(INT64_MIN + 5, 10) == INT64_MIN,
+      "small request saturates at INT64_MIN");
+  }
 } // namespace
 
 int main(int argc, char** argv)
@@ -602,6 +618,7 @@ int main(int argc, char** argv)
   test_rate_change();
   test_rate_change_weights_with_drawn_rate();
   test_disable_then_reenable_redraws();
+  test_subtract_request_saturates();
 
   // End-to-end last: leaves a node on the global list.
   test_end_to_end();

@@ -53,9 +53,11 @@ namespace snmalloc::profile
   SNMALLOC_FAST_PATH_INLINE int64_t
   subtract_request(int64_t countdown, size_t requested_size) noexcept
   {
-    if (SNMALLOC_UNLIKELY(requested_size > INT64_MAX))
-      return INT64_MIN;
-    const int64_t requested = static_cast<int64_t>(requested_size);
+    // Clamp rather than branch: gcc's range analysis otherwise leaks the
+    // impossible `> INT64_MAX` sizes into the zeroing memset that follows.
+    constexpr size_t max_request = static_cast<size_t>(INT64_MAX);
+    const int64_t requested = static_cast<int64_t>(
+      requested_size < max_request ? requested_size : max_request);
     if (SNMALLOC_UNLIKELY(countdown < INT64_MIN + requested))
       return INT64_MIN;
     return countdown - requested;

@@ -119,6 +119,12 @@ jobs:
             extra-cmake-flags: >-
               -DSNMALLOC_PROFILE=ON
               -DSNMALLOC_STATS_FULL=ON
+          - os: "ubuntu-24.04"
+            variant: "Basic Stats gcc"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_STATS_BASIC=ON
+              -DCMAKE_CXX_COMPILER=g++-14
           - os: "ubuntu-22.04"
             variant: "clang libstdc++ (Build only)"
             build-type: Release

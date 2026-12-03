@@ -17,9 +17,36 @@ const QUIET_SIZE: usize = 1792;
 
 /// The snapshot sums every thread, so tests that check exact deltas must not
 /// run alongside tests that allocate in other threads.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
+///
+/// Secondary-storage builds put sampled objects outside the size classes,
+/// where these counters do not see them, so sampling is off while held.
+struct Serial {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    #[cfg(feature = "profile-secondary-storage")]
+    rate: u64,
+}
+
+fn serial() -> Serial {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "profile-secondary-storage")]
+    let rate = {
+        let rate = SnMalloc::sample_interval();
+        SnMalloc::set_sample_interval(0);
+        rate
+    };
+    Serial {
+        _lock: lock,
+        #[cfg(feature = "profile-secondary-storage")]
+        rate,
+    }
+}
+
+#[cfg(feature = "profile-secondary-storage")]
+impl Drop for Serial {
+    fn drop(&mut self) {
+        SnMalloc::set_sample_interval(self.rate);
+    }
 }
 
 fn dominant_class(before: &[u64], after: &[u64]) -> Option<(usize, u64)> {
