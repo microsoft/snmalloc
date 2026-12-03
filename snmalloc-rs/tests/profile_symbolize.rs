@@ -130,10 +130,10 @@ fn flamegraph_symbolicated_renders_cleanly() {
                 !frame.contains(' '),
                 "frame {frame:?} in line {line:?} contains a space"
             );
-            if frame.starts_with("0x") {
+            if let Some(digits) = frame.strip_prefix("0x") {
                 assert_eq!(frame.len(), 18, "hex frame {frame:?} not 16 digits");
                 assert!(
-                    frame[2..].chars().all(|c| c.is_ascii_hexdigit()),
+                    digits.chars().all(|c| c.is_ascii_hexdigit()),
                     "hex frame {frame:?} contains a non-hex digit"
                 );
             }

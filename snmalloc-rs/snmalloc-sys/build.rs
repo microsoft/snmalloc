@@ -810,6 +810,16 @@ use cmake::Config;
 fn main() {
     let mut config = BuildConfig::new();
 
+    // Any rerun-if-changed line below replaces Cargo's default of watching the
+    // whole package, so name the C++ inputs explicitly.
+    println!("cargo:rerun-if-changed=build.rs");
+    for input in ["src", "CMakeLists.txt", "cmake"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            config.source_root.join(input).display()
+        );
+    }
+
     config
         .builder
         .configure_cpp(config.debug, &config.source_root)

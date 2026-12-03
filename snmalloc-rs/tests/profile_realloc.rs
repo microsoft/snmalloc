@@ -96,6 +96,8 @@ fn streaming_sees_resize_event_on_inplace_realloc() {
 
 #[test]
 fn snapshot_kind_is_always_alloc() {
+    let _guard = session_lock().lock().unwrap_or_else(|e| e.into_inner());
+
     let a = SnMalloc::new();
     if !a.profiling_supported() {
         return;

@@ -260,6 +260,7 @@ mod tests {
 
     #[test]
     fn configure_profiling_sets_rate() {
+        let _lock = crate::sampling_rate_test_lock();
         let a = SnMalloc::new();
         let saved = a.sampling_rate();
         a.configure_profiling(ProfileConfig::with_sampling_rate(8192));
@@ -274,6 +275,7 @@ mod tests {
 
     #[test]
     fn configure_profiling_zero_disables() {
+        let _lock = crate::sampling_rate_test_lock();
         let a = SnMalloc::new();
         let saved = a.sampling_rate();
         a.set_sampling_rate(8192);
@@ -284,6 +286,7 @@ mod tests {
 
     #[test]
     fn configure_profiling_is_idempotent() {
+        let _lock = crate::sampling_rate_test_lock();
         let a = SnMalloc::new();
         let saved = a.sampling_rate();
         let cfg = ProfileConfig::with_sampling_rate(4096);

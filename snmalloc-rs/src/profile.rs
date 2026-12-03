@@ -1079,17 +1079,18 @@ fn warn_callsite_unsymbolicated_once() {}
 /// True if `name` is one of snmalloc's own functions, or a Rust or C
 /// allocation entry point that only forwards to snmalloc.
 ///
-/// Names come from [`resolve_one`], demangled without crate hashes. A
-/// trait impl starts with `<`, as in
+/// [`resolve_one`] demangles without crate hashes, but hashed names
+/// (`snmalloc_rs[4dc8...]::`) are accepted too. A trait impl starts with
+/// `<`, as in
 /// `<snmalloc_rs::SnMalloc as core::alloc::global::GlobalAlloc>::alloc`.
 /// Mach-O adds one leading `_` to every symbol, so `sn_rust_alloc`
 /// resolves as `_sn_rust_alloc` and `_ZN8snmalloc...` as `__ZN8snmalloc...`.
 #[cfg(feature = "symbolicate")]
 pub(crate) fn is_allocator_frame_name(name: &str) -> bool {
     let path = name.strip_prefix('<').unwrap_or(name);
-    if path.starts_with("snmalloc::")
-        || path.starts_with("snmalloc_rs::")
-        || path.starts_with("snmalloc_sys::")
+    if ["snmalloc", "snmalloc_rs", "snmalloc_sys"]
+        .iter()
+        .any(|krate| strip_crate_path(path, krate).is_some())
     {
         return true;
     }
@@ -1097,8 +1098,7 @@ pub(crate) fn is_allocator_frame_name(name: &str) -> bool {
     if bare.starts_with("ZN8snmalloc") || bare.starts_with("sn_rust_") {
         return true;
     }
-    let shim = name
-        .strip_prefix("__rustc::")
+    let shim = strip_crate_path(name, "__rustc")
         .unwrap_or(name)
         .trim_start_matches('_');
     matches!(
@@ -1119,6 +1119,23 @@ pub(crate) fn is_allocator_frame_name(name: &str) -> bool {
             | "posix_memalign"
             | "memalign"
     )
+}
+
+/// The rest of `path` after `krate::` or `krate[<hex hash>]::`.
+#[cfg(feature = "symbolicate")]
+fn strip_crate_path<'a>(path: &'a str, krate: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(krate)?;
+    let rest = match rest.strip_prefix('[') {
+        Some(hashed) => {
+            let (hash, tail) = hashed.split_once(']')?;
+            if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            tail
+        }
+        None => rest,
+    };
+    rest.strip_prefix("::")
 }
 
 /// True for snmalloc's own C++ sources, so frames that resolve to a file but
@@ -1645,6 +1662,10 @@ mod tests {
             "__rustc::__rust_alloc_zeroed",
             "snmalloc_rs::SnMalloc::alloc",
             "<snmalloc_rs::SnMalloc as core::alloc::global::GlobalAlloc>::alloc",
+            "snmalloc_rs[6942172b4589856e]::SnMalloc::alloc",
+            "<snmalloc_rs[6942172b4589856e]::SnMalloc as core[aa11]::alloc::global::GlobalAlloc>::alloc",
+            "snmalloc_sys[0f]::sn_rust_alloc",
+            "__rustc[3d2f79520d6fa809]::__rust_alloc",
             "malloc",
             "_malloc",
         ] {
@@ -1656,8 +1677,14 @@ mod tests {
             "my_crate::snmalloc_user",
             "_ZN5other",
             "rust_alloc_tracker::record",
+            "rust_alloc_tracker[ab]::Tracker::new",
             "__rust_alloc_error_handler",
             "malloc_trim_helper",
+            "snmalloc_rs[]::x",
+            "snmalloc_rs[xyz]::x",
+            "snmalloc_rsx::y",
+            "__rustc[3d2f]::__rust_alloc_error_handler",
+            "<fn() as core::ops::function::FnOnce<()>>::call_once",
         ] {
             assert!(!is_allocator_frame_name(name), "{name}");
         }
@@ -1682,6 +1709,7 @@ mod tests {
 
     #[test]
     fn sampling_rate_round_trip() {
+        let _lock = crate::sampling_rate_test_lock();
         let a = SnMalloc::new();
         let saved = a.sampling_rate();
         a.set_sampling_rate(8192);

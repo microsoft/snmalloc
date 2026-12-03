@@ -41,6 +41,8 @@ inferno = "0.12"
 # generator (and plotters, csv, rayon); bench numbers are read from
 # `target/criterion/**/estimates.json` instead.
 criterion = { version = "0.5", default-features = false }
+# Checks the pprof `drop_frames` regex the way `go tool pprof` applies it.
+regex = "1"
 
 [[bench]]
 name = "profile_bench"

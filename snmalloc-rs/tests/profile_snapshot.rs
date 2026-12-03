@@ -1,5 +1,12 @@
 use snmalloc_rs::SnMalloc;
 use std::alloc::{GlobalAlloc, Layout};
+use std::sync::{Mutex, MutexGuard};
+
+/// Serialises the tests that change the global sampling rate.
+fn rate_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
 
 #[test]
 fn profiling_supported_matches_feature() {
@@ -31,6 +38,7 @@ fn snapshot_returns_owned_profile() {
 
 #[test]
 fn feature_off_is_quiescent() {
+    let _lock = rate_lock();
     if cfg!(feature = "profiling") {
         return;
     }
@@ -47,6 +55,7 @@ fn feature_off_is_quiescent() {
 
 #[test]
 fn sampling_rate_roundtrips_when_supported() {
+    let _lock = rate_lock();
     let a = SnMalloc::new();
     if !a.profiling_supported() {
         return;
@@ -61,6 +70,7 @@ fn sampling_rate_roundtrips_when_supported() {
 
 #[test]
 fn live_sampling_run() {
+    let _lock = rate_lock();
     let a = SnMalloc::new();
     if !a.profiling_supported() {
         return;

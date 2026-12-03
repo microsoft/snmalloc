@@ -538,6 +538,16 @@ unsafe impl Allocator for SnMalloc {
 }
 
 #[cfg(test)]
+extern crate std;
+
+/// Serialises unit tests that change the process-wide sampling rate.
+#[cfg(test)]
+pub(crate) fn sampling_rate_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

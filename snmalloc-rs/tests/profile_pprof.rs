@@ -336,22 +336,41 @@ fn write_pprof_empty_snapshot() {
     assert_eq!(decoded.period, None);
 }
 
+/// Frees the test's objects and restores the sampling rate even when an
+/// assertion fails, so later tests do not run at this test's rate.
+struct LiveObjects {
+    ptrs: Vec<usize>,
+    layout: Layout,
+    saved_rate: usize,
+}
+
+impl Drop for LiveObjects {
+    fn drop(&mut self) {
+        let a = SnMalloc::new();
+        for &p in &self.ptrs {
+            // SAFETY: allocated with `layout` and not yet freed.
+            unsafe { a.dealloc(p as *mut u8, self.layout) };
+        }
+        a.set_sampling_rate(self.saved_rate);
+    }
+}
+
 /// Allocate `n` objects of `size` bytes on a fresh thread at `rate`, then
 /// compare the pprof estimates with the live heap they describe. Only
 /// samples of these objects are counted, so other live samples in the
 /// process do not matter.
 fn check_inuse_estimates(size: usize, rate: usize, n: usize) {
     let a = SnMalloc::new();
-    let saved = a.sampling_rate();
+    let saved_rate = a.sampling_rate();
     a.set_sampling_rate(rate);
+    let layout = Layout::from_size_align(size, 8).unwrap();
 
     // A fresh thread draws its countdowns at `rate`.
     let ptrs: Vec<usize> = std::thread::spawn(move || {
         let a = SnMalloc::new();
-        let layout = Layout::from_size_align(size, 8).unwrap();
         (0..n)
             .map(|_| {
-                // SAFETY: non-zero layout; freed below with the same layout.
+                // SAFETY: non-zero layout; freed by `LiveObjects`.
                 let p = unsafe { a.alloc(layout) };
                 assert!(!p.is_null());
                 p as usize
@@ -360,8 +379,13 @@ fn check_inuse_estimates(size: usize, rate: usize, n: usize) {
     })
     .join()
     .unwrap();
+    let objects = LiveObjects {
+        ptrs,
+        layout,
+        saved_rate,
+    };
 
-    let live: HashSet<usize> = ptrs.iter().copied().collect();
+    let live: HashSet<usize> = objects.ptrs.iter().copied().collect();
     let samples: Vec<_> = a
         .snapshot()
         .samples()
@@ -399,13 +423,7 @@ fn check_inuse_estimates(size: usize, rate: usize, n: usize) {
         snap.total_requested_bytes() as f64,
         (n * size) as f64,
     );
-
-    let layout = Layout::from_size_align(size, 8).unwrap();
-    for p in ptrs {
-        // SAFETY: allocated above with `layout` and not yet freed.
-        unsafe { a.dealloc(p as *mut u8, layout) };
-    }
-    a.set_sampling_rate(saved);
+    drop(objects);
 }
 
 #[test]

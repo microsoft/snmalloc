@@ -35,19 +35,28 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
 
   // Same `StatsRange` counters that `sn_rust_statistics` and
   // `get_malloc_info_v1` report.
+  //
+  // Each counter is read on its own while other threads keep allocating, so
+  // the reads can be from slightly different moments.  The clamps below keep
+  // the relations that always hold for the real memory.
   out->bytes_in_use =
     static_cast<uint64_t>(Alloc::Config::Backend::get_current_usage());
-  out->peak_bytes_in_use =
-    static_cast<uint64_t>(Alloc::Config::Backend::get_peak_usage());
+  // The peak is raised just after the usage, so it can briefly lag.
+  out->peak_bytes_in_use = bits::max<uint64_t>(
+    static_cast<uint64_t>(Alloc::Config::Backend::get_peak_usage()),
+    out->bytes_in_use);
 
-  // `bytes_mapped` equals `bytes_in_use` because snmalloc only maps memory it
-  // also holds a backend reservation for.  The commit figures come from
-  // `BackendFragCounters`, which `CommitRange<PAL>` maintains.
-  out->bytes_mapped = out->bytes_in_use;
+  // The commit figures come from `BackendFragCounters`, which
+  // `CommitRange<PAL>` maintains.
   {
     auto frag = snmalloc::get_backend_frag_stats();
     out->bytes_committed = frag.bytes_committed;
     out->bytes_decommitted_to_os = frag.bytes_decommitted_to_os;
+    // snmalloc only maps memory it holds a backend reservation for, so this
+    // is `bytes_in_use`.  Committed memory is mapped too, but the commit
+    // count rises before the usage does and falls after it, so take the
+    // larger.
+    out->bytes_mapped = bits::max(out->bytes_in_use, out->bytes_committed);
 
     // The free-chunk histogram occupies the first
     // `SNMALLOC_FULL_STATS_FREECHUNK_BUCKETS` slots of `reserved[]`.
@@ -82,9 +91,8 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
 #endif
 
 #ifdef SNMALLOC_STATS_BASIC
-  // Sum the counters of every allocator still in the pool, then add the
-  // process-global aggregators, which hold the counters of threads that have
-  // already exited.
+  // Sum the counters of every allocator in the pool.  Allocators are never
+  // freed, so this includes those of threads that have exited.
   //
   // The per-class arrays only exist in a FULL build, so their aggregation is
   // nested under the FULL guard below.
@@ -102,10 +110,6 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
       sc_agg.accumulate(a->alloc_stats.sizeclass);
 #  endif
     }
-    frontend_stats_global().snapshot_into(agg);
-#  ifdef SNMALLOC_STATS_FULL
-    size_class_stats_global().snapshot_into(sc_agg);
-#  endif
 
     out->fast_path_allocs = agg.fast_path_allocs();
     out->slow_path_allocs =
@@ -128,20 +132,18 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
       "to keep the FullAllocStats wire format wide enough.");
     for (size_t i = 0; i < NUM_SMALL_SIZECLASSES; i++)
     {
-      // Live bytes are not tracked on the hot path.  Every object in a small
-      // sizeclass has the same size, so the product below is exact.
-      const uint64_t live =
-        sc_agg.live_count[i].load(stl::memory_order_relaxed);
+      const uint64_t alloc =
+        sc_agg.cumulative_alloc[i].load(stl::memory_order_relaxed);
       const uint64_t dealloc =
         sc_agg.cumulative_dealloc[i].load(stl::memory_order_relaxed);
+      // Other threads keep counting while we sum, so a free can be seen
+      // without its allocation.  Clamp rather than wrap.
+      const uint64_t live = alloc > dealloc ? alloc - dealloc : 0;
+      out->total_live_count_by_class[i] = live;
+      // Every object in a small sizeclass has the same size.
       out->total_live_bytes_by_class[i] =
         live * sizeclass_to_size(static_cast<smallsizeclass_t>(i));
-      out->total_live_count_by_class[i] = live;
-      // Cumulative allocations are not tracked on the hot path either; they
-      // follow from `live_count + cumulative_dealloc`.  A concurrent producer
-      // can leave the two summands momentarily out of step, so the derived
-      // total can be off by a few.
-      out->cumulative_alloc_by_class[i] = live + dealloc;
+      out->cumulative_alloc_by_class[i] = alloc;
       out->cumulative_dealloc_by_class[i] = dealloc;
     }
 #  endif // SNMALLOC_STATS_FULL

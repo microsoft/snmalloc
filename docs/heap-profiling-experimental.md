@@ -123,7 +123,8 @@ allocation first.
 
 All five builds (profiling off, profiling, refill, secondary, and both) pass
 the CMake test suite. The profile tests also pass under ThreadSanitizer in
-the profiling and combined builds, and CI runs them under TSan and ASan.
+the profiling and combined builds. CI runs the profiling build's profile
+tests under TSan and ASan.
 
 The secondary allocator gives each live sample its own page-rounded OS
 mapping. Lookups are a binary search over an address-sorted index, and a

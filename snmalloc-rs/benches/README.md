@@ -7,26 +7,34 @@ Cargo feature on the Rust side).
 ## Running
 
 ```bash
-# Baseline -- profile-off (single variant per group).
+# Baseline -- profiling compiled out.
 cargo bench --bench profile_bench
 
-# Profiling-on -- three variants per group:
-#   profile-off          (always-off branch, control)
-#   profile-on-inactive  (countdown active, sample rate = usize::MAX)
-#   profile-on-active    (countdown active, sample rate = 512 KiB default)
-cargo bench --bench profile_bench --features profiling
+# Profiling compiled in. Run each variant in its own process, because a
+# rate change does not redraw a thread's existing countdown:
+#   disabled  sampling rate 0 (runtime off)
+#   inactive  sampling rate 2^40 (countdown runs, never fires)
+#   active    sampling rate 512 KiB (default)
+SNMALLOC_PROFILE_BENCH_VARIANT=disabled cargo bench --bench profile_bench --features profiling
+SNMALLOC_PROFILE_BENCH_VARIANT=inactive cargo bench --bench profile_bench --features profiling
+SNMALLOC_PROFILE_BENCH_VARIANT=active cargo bench --bench profile_bench --features profiling
 ```
 
-A full sweep takes a few minutes. Criterion writes HTML pages and JSON
-estimates under `target/criterion/`, and the bench prints a short
-summary to stderr pointing at the key files.
+Swap `profiling` for `profile-refill-sampling`, `profile-secondary-storage`
+or `profile-refill-secondary` to measure the other designs.
+`profile_latency` reports instruction counts, latency percentiles and peak
+footprint; see its module comment.
+
+Each run takes about a minute. Criterion writes JSON estimates under
+`target/criterion/`, and the bench prints a short summary to stderr
+pointing at the key files.
 
 ## What to look at
 
 The main number is **`ratio_idle`**, computed per benchmark group:
 
 ```
-ratio_idle = mean(profile-on-inactive) / mean(profile-off)
+ratio_idle = mean(profile-on-inactive) / mean(compiled-off)
 ```
 
 This is what you pay for compiling profiling support in and never

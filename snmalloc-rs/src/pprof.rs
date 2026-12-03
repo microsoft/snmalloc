@@ -453,6 +453,90 @@ mod tests {
             .any(|w| w == DROP_FRAMES.as_bytes()));
     }
 
+    /// pprof's `simplifyFunc`: cut the name at the first `(` that does not
+    /// start `(anonymous namespace)` or belong to `operator()`.
+    fn pprof_simplify(name: &str) -> &str {
+        let mut from = 0;
+        while let Some(off) = name[from..].find('(') {
+            let at = from + off;
+            if name[at..].starts_with("(anonymous namespace)") {
+                from = at + "(anonymous namespace)".len();
+            } else if name[..at].ends_with("operator") && name[at..].starts_with("()") {
+                from = at + 2;
+            } else {
+                return &name[..at];
+            }
+        }
+        name
+    }
+
+    const ALLOCATOR_FRAMES: &[&str] = &[
+        "malloc",
+        "_malloc",
+        "free",
+        "aligned_alloc",
+        "posix_memalign",
+        "snmalloc::Allocator::alloc",
+        "snmalloc_rs::SnMalloc::alloc",
+        "snmalloc_rs[6942172b4589856e]::SnMalloc::alloc",
+        "<snmalloc_rs::SnMalloc as core::alloc::global::GlobalAlloc>::alloc",
+        "<snmalloc_rs[6942172b4589856e]::SnMalloc as core[aa11]::alloc::global::GlobalAlloc>::alloc",
+        "snmalloc_sys::sn_rust_alloc",
+        "__rust_alloc",
+        "___rust_dealloc",
+        "__rustc::__rust_alloc_zeroed",
+        "__rustc[3d2f79520d6fa809]::__rust_alloc",
+        "__rg_realloc",
+        "sn_rust_alloc",
+        "_sn_rust_alloc",
+        "_ZN8snmalloc9Allocator5allocEm",
+        "__ZN8snmalloc9Allocator5allocEm",
+    ];
+
+    const APPLICATION_FRAMES: &[&str] = &[
+        "main",
+        "freelist",
+        "my_free",
+        "mymalloc",
+        "malloc_usable_size",
+        "free_list_insert",
+        "user::malloc",
+        "my_crate::snmalloc::x",
+        "snmalloc_bench::main",
+        "snmalloc_rs[]::x",
+        "snmalloc_rs[xyz]::x",
+        "rust_alloc_tracker::Tracker::new",
+        "rust_alloc_tracker[ab]::Tracker::new",
+        "rust_allocator_api::foo",
+        "_rg_allocate_things",
+        "__rust_alloc_error_handler",
+        "<my_app::Foo as core::fmt::Debug>::fmt",
+        "<fn() as core::ops::function::FnOnce<()>>::call_once",
+    ];
+
+    #[test]
+    fn drop_frames_matches_allocator_frames_only() {
+        let drop = regex::Regex::new(&alloc::format!("^({DROP_FRAMES})$")).unwrap();
+        for name in ALLOCATOR_FRAMES {
+            assert!(drop.is_match(pprof_simplify(name)), "should drop {name}");
+        }
+        for name in APPLICATION_FRAMES {
+            assert!(!drop.is_match(pprof_simplify(name)), "should keep {name}");
+        }
+    }
+
+    #[cfg(feature = "symbolicate")]
+    #[test]
+    fn drop_frames_agrees_with_allocator_frame_names() {
+        use crate::profile::is_allocator_frame_name;
+        for name in ALLOCATOR_FRAMES {
+            assert!(is_allocator_frame_name(name), "{name}");
+        }
+        for name in APPLICATION_FRAMES {
+            assert!(!is_allocator_frame_name(name), "{name}");
+        }
+    }
+
     #[test]
     fn empty_profile_is_valid() {
         let p = HeapProfile::default();

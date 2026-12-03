@@ -19,7 +19,7 @@
 //
 // The test reads counters via a local re-implementation of the
 // `snmalloc_get_full_stats` aggregation loop (walks
-// `AllocPool::iterate()` and adds in `frontend_stats_global()`).  This
+// `AllocPool::iterate()`).  This
 // keeps the test self-contained -- the C ABI symbol itself lives in
 // `src/snmalloc/override/stats_export.cc`, which is only compiled into
 // the libsnmalloc shims, not the per-test executables.
@@ -68,7 +68,6 @@ namespace
     {
       agg.accumulate(a->alloc_stats.frontend);
     }
-    frontend_stats_global().snapshot_into(agg);
     return agg;
   }
 
@@ -207,10 +206,9 @@ int main(int /*argc*/, char** /*argv*/)
   start.store(true, std::memory_order_release);
   worker.join();
 
-  // Worker has exited; its allocator was flushed and its counters
-  // drained into `frontend_stats_global()` (see
-  // `Allocator::drain_stats_to_global`).  `remote_deallocs` should
-  // have risen by at least K (one per cross-thread free).
+  // Worker has exited; its allocator is back in the pool, which the
+  // snapshot still walks.  `remote_deallocs` should have risen by at
+  // least K (one per cross-thread free).
   auto after_remote_free = snapshot();
   uint64_t remote_delta =
     after_remote_free.remote_deallocs - before_remote.remote_deallocs;

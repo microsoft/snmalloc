@@ -498,18 +498,9 @@ namespace snmalloc
       if (SNMALLOC_LIKELY(entry.get_remote() == public_state()))
       {
         auto meta = entry.get_slab_metadata();
-        // Snapshot the running byte total so the stats hook below can credit
-        // the delta this message contributes to the owning thread's per-class
-        // live counters.  Dead-eliminated when stats are disabled.
-        size_t pre_bytes = bytes_returned;
 
         auto unreturned = dealloc_local_objects_fast(
           msg, entry, meta, entropy, domesticate, bytes_returned);
-
-        // Receive-side live decrement, pairing with the cumulative-free bump
-        // the freeing thread made on its own block in `on_remote_dealloc`.
-        alloc_stats.on_remote_ingest(
-          entry.get_sizeclass(), bytes_returned - pre_bytes);
 
         /*
          * dealloc_local_objects_fast has updated the free list but not updated
@@ -1138,9 +1129,7 @@ namespace snmalloc
        */
       if (SNMALLOC_LIKELY(public_state() == entry.get_remote()))
       {
-        // Local-owner dealloc fast path: this thread owns the slab, so both
-        // the cumulative-free and live counters move here (the fast_path alloc/
-        // dealloc credit was batched at refill time).
+        // Local-owner dealloc fast path: this thread owns the slab.
         alloc_stats.on_local_dealloc(entry.get_sizeclass());
         dealloc_cheri_checks(p_tame.unsafe_ptr());
         dealloc_local_object(p_tame, entry);
@@ -1148,9 +1137,7 @@ namespace snmalloc
       }
 
       // Cross-allocator dealloc: another thread owns the slab, so this is
-      // routed through the remote dealloc cache.  The cumulative-free count is
-      // credited on this (freeing) thread; the paired live decrement happens on
-      // the owning thread when it ingests the message (`on_remote_ingest`).
+      // routed through the remote dealloc cache.
       alloc_stats.on_remote_dealloc(entry.get_sizeclass());
       dealloc_remote<CheckInit>(entry, p_tame);
     }
@@ -1556,18 +1543,6 @@ namespace snmalloc
       remote_dealloc_cache.capacity = 0;
 
       return posted;
-    }
-
-  public:
-    // Drain this thread's telemetry counters into the process-global
-    // aggregators and reset the local block.  Called from
-    // `ThreadAlloc::teardown` after the allocator is about to be released back
-    // to the pool, so the next thread to acquire it starts clean.  Not called
-    // from `flush()`, which also runs on live threads and would erase counters
-    // mid-lifetime.  No-op when no stats tier is enabled.
-    void drain_stats_to_global() noexcept
-    {
-      alloc_stats.drain_to_global();
     }
 
     /**

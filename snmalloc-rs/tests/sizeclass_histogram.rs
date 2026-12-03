@@ -10,6 +10,18 @@ const N: usize = 100;
 
 const ALLOC_SIZE: usize = 32;
 
+/// The live count is summed over every thread, so a test thread exiting and
+/// freeing a small string can move it by one.  Tests that check exact live
+/// deltas use a size class that the test harness does not.
+const QUIET_SIZE: usize = 1792;
+
+/// The snapshot sums every thread, so tests that check exact deltas must not
+/// run alongside tests that allocate in other threads.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn dominant_class(before: &[u64], after: &[u64]) -> Option<(usize, u64)> {
     let mut best: Option<(usize, u64)> = None;
     for (i, (b, a)) in before.iter().zip(after.iter()).enumerate() {
@@ -28,10 +40,11 @@ fn dominant_class(before: &[u64], after: &[u64]) -> Option<(usize, u64)> {
 
 #[test]
 fn cumulative_alloc_per_class_rises() {
+    let _serial = serial();
     let alloc = SnMalloc::new();
     let before = SnMalloc::full_stats();
 
-    let layout = Layout::from_size_align(ALLOC_SIZE, 16).unwrap();
+    let layout = Layout::from_size_align(QUIET_SIZE, 16).unwrap();
     let mut ptrs = Vec::with_capacity(N);
     for _ in 0..N {
         let p = unsafe { alloc.alloc(layout) };
@@ -58,7 +71,7 @@ fn cumulative_alloc_per_class_rises() {
         alloc_delta,
         N,
         N,
-        ALLOC_SIZE,
+        QUIET_SIZE,
     );
 
     let live_count_delta =
@@ -76,13 +89,13 @@ fn cumulative_alloc_per_class_rises() {
     let live_bytes_delta =
         after.total_live_bytes_by_class[sc] - before.total_live_bytes_by_class[sc];
     assert!(
-        live_bytes_delta >= (live_count_delta) * ALLOC_SIZE as u64,
+        live_bytes_delta >= (live_count_delta) * QUIET_SIZE as u64,
         "total_live_bytes_by_class[{}] delta (={}) must be >= \
-         live_count_delta ({}) * ALLOC_SIZE ({})",
+         live_count_delta ({}) * QUIET_SIZE ({})",
         sc,
         live_bytes_delta,
         live_count_delta,
-        ALLOC_SIZE,
+        QUIET_SIZE,
     );
 
     for p in ptrs.drain(..) {
@@ -136,6 +149,7 @@ fn cumulative_alloc_per_class_rises() {
 
 #[test]
 fn cumulative_monotone_invariant_holds() {
+    let _serial = serial();
     let alloc = SnMalloc::new();
     let layout = Layout::from_size_align(48, 16).unwrap();
     let mut ptrs = Vec::with_capacity(16);
@@ -167,4 +181,143 @@ fn cumulative_monotone_invariant_holds() {
     for p in ptrs.drain(..) {
         unsafe { alloc.dealloc(p, layout) };
     }
+}
+
+/// Threads that exit must not take their counts with them, so the summed
+/// cumulative counters never go backwards between snapshots.
+#[test]
+fn cumulative_counts_survive_thread_exit() {
+    let _serial = serial();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let churn = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::spawn(|| {
+                    let alloc = SnMalloc::new();
+                    let layout = Layout::from_size_align(ALLOC_SIZE, 16).unwrap();
+                    for _ in 0..64 {
+                        let p = unsafe { alloc.alloc(layout) };
+                        assert!(!p.is_null());
+                        unsafe { alloc.dealloc(p, layout) };
+                    }
+                })
+                .join()
+                .unwrap();
+            }
+        })
+    };
+
+    let total =
+        |s: &snmalloc_rs::FullAllocStats| -> u64 { s.cumulative_dealloc_by_class.iter().sum() };
+    let mut prev = total(&SnMalloc::full_stats());
+    let mut went_back = None;
+    for _ in 0..20_000 {
+        let now = total(&SnMalloc::full_stats());
+        if now < prev {
+            went_back = Some((prev, now));
+            break;
+        }
+        prev = now;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    churn.join().unwrap();
+
+    assert!(
+        went_back.is_none(),
+        "summed cumulative_dealloc_by_class went backwards: {:?}",
+        went_back
+    );
+}
+
+/// A cross-thread free counts as a free at once, and the owning thread
+/// receiving it later must not change the per-class counts.
+#[test]
+fn cumulative_alloc_stable_across_remote_free() {
+    let _serial = serial();
+    // A quiet size class (see `QUIET_SIZE`) different from that one.
+    const SIZE: usize = 896;
+    // Enough bytes to overflow the remote cache, so the frees are sent.
+    const COUNT: usize = 2048;
+    let layout = Layout::from_size_align(SIZE, 16).unwrap();
+    let class_of = |s: &snmalloc_rs::FullAllocStats| -> usize {
+        // The class whose live count holds our objects.
+        (0..s.total_live_count_by_class.len())
+            .find(|&i| {
+                s.total_live_count_by_class[i] != 0
+                    && s.total_live_bytes_by_class[i] / s.total_live_count_by_class[i]
+                        == SIZE as u64
+            })
+            .expect("a size class for SIZE")
+    };
+
+    let (to_main, from_owner) = std::sync::mpsc::channel::<Vec<usize>>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (done, from_done) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        let alloc = SnMalloc::new();
+        let ptrs = (0..COUNT)
+            .map(|_| unsafe { alloc.alloc(layout) } as usize)
+            .collect();
+        to_main.send(ptrs).unwrap();
+        wait.recv().unwrap();
+        // First use of these sizes takes the slow path, which reads the
+        // message queue and so receives the remote frees.
+        let mut keep = Vec::new();
+        for size in [1024usize, 2048, 4096, 8192] {
+            let l = Layout::from_size_align(size, 16).unwrap();
+            keep.push((unsafe { alloc.alloc(l) }, l));
+        }
+        for (p, l) in keep {
+            unsafe { alloc.dealloc(p, l) };
+        }
+        done.send(()).unwrap();
+        wait.recv().unwrap();
+    });
+
+    let ptrs = from_owner.recv().unwrap();
+    let allocated = SnMalloc::full_stats();
+    let sc = class_of(&allocated);
+    std::thread::spawn(move || {
+        let alloc = SnMalloc::new();
+        for p in ptrs {
+            unsafe { alloc.dealloc(p as *mut u8, layout) };
+        }
+    })
+    .join()
+    .unwrap();
+
+    let sent = SnMalloc::full_stats();
+    go.send(()).unwrap();
+    from_done.recv().unwrap();
+    let received = SnMalloc::full_stats();
+    go.send(()).unwrap();
+    owner.join().unwrap();
+
+    assert!(
+        received.remote_deallocs >= sent.remote_deallocs
+            && received.cross_thread_messages_received > sent.cross_thread_messages_received,
+        "owner did not receive the remote frees",
+    );
+    let live_drop = allocated.total_live_count_by_class[sc] - sent.total_live_count_by_class[sc];
+    assert!(
+        live_drop >= COUNT as u64,
+        "live count of class {} dropped by {} after {} remote frees",
+        sc,
+        live_drop,
+        COUNT,
+    );
+    assert_eq!(
+        received.total_live_count_by_class[sc], sent.total_live_count_by_class[sc],
+        "receiving the remote frees changed the live count of class {}",
+        sc,
+    );
+    assert!(
+        received.cumulative_alloc_by_class[sc] >= sent.cumulative_alloc_by_class[sc],
+        "cumulative_alloc_by_class[{}] fell from {} to {} when the owner \
+         received the remote frees",
+        sc,
+        sent.cumulative_alloc_by_class[sc],
+        received.cumulative_alloc_by_class[sc],
+    );
 }

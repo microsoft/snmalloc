@@ -125,9 +125,6 @@ namespace snmalloc
       times_teardown_called++;
       if (bits::is_pow2(times_teardown_called) || times_teardown_called < 128)
         alloc->flush();
-      // Must happen before the allocator goes back to the pool, where another
-      // thread may pick it up.  No-op unless a stats tier is built.
-      alloc->drain_stats_to_global();
       AllocPool<Config>::release(alloc);
       alloc = const_cast<Alloc*>(&default_alloc);
     }

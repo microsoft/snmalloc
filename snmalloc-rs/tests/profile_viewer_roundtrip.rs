@@ -85,7 +85,7 @@ fn inferno_roundtrip() {
     assert!(
         svg_text.contains("<svg"),
         "inferno output missing <svg root tag; first 200 chars: {:?}",
-        &svg_text.chars().take(200).collect::<String>()
+        svg_text.chars().take(200).collect::<String>()
     );
     let has_group = svg_text.contains("<g>") || svg_text.contains("<g ");
     assert!(
@@ -93,7 +93,7 @@ fn inferno_roundtrip() {
         "inferno output missing any <g> stack-frame node; this usually \
          means the folded stream rendered to a 'no stacks' fallback. \
          First 400 chars of SVG: {:?}",
-        &svg_text.chars().take(400).collect::<String>()
+        svg_text.chars().take(400).collect::<String>()
     );
 
     cleanup();

@@ -226,6 +226,8 @@ fn configure_profiling_honours_enable_from_env() {
 
 #[test]
 fn profiling_and_runtime_sampling_apis_agree() {
+    // The other tests here change the global rate too.
+    let _lock = env_lock();
     let a = SnMalloc::new();
     if !a.profiling_supported() {
         return;

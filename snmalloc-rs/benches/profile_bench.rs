@@ -1,9 +1,9 @@
 //! ```text
-//! # Baseline, profile-off
+//! # Baseline, profiling compiled out
 //! cargo bench --bench profile_bench
 //!
-//! # profile-on-inactive and profile-on-active (selected at runtime)
-//! cargo bench --bench profile_bench --features profiling
+//! # One variant per process: disabled, inactive or active
+//! SNMALLOC_PROFILE_BENCH_VARIANT=inactive cargo bench --bench profile_bench --features profiling
 //! ```
 
 use std::alloc::{alloc, dealloc, Layout};
@@ -209,7 +209,7 @@ fn print_report() {
     eprintln!("Detailed numbers (mean ns / element, with confidence intervals)");
     eprintln!("are in target/criterion/*/new/estimates.json.");
     eprintln!("Key ratio to inspect:");
-    eprintln!("  ratio_idle = mean(profile-on-inactive) / mean(profile-off)");
+    eprintln!("  ratio_idle = mean(profile-on-inactive) / mean(compiled-off)");
     eprintln!("              (per group: small_allocs, medium_allocs, mixed)");
     eprintln!("Target: ratio_idle <= 1.05 (i.e. <=5% idle overhead).");
     eprintln!("===============================");
