@@ -13,6 +13,13 @@
 
 namespace snmalloc::profile::spike
 {
+  /// Where the refill sampler puts a sample when the caller does not say.
+#ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
+  inline constexpr bool refill_default_to_secondary = true;
+#else
+  inline constexpr bool refill_default_to_secondary = false;
+#endif
+
   class RefillSampler
   {
     Sampler small_samplers_[NUM_SMALL_SIZECLASSES]{};
@@ -21,19 +28,29 @@ namespace snmalloc::profile::spike
     int64_t large_countdown_{0};
     SampledAlloc* pending_main_sample_{nullptr};
 
+    /**
+     * Park a fired sample for the allocation being made: in the secondary
+     * allocator's pending slot, or for the main-heap refill to finalize.
+     */
+    template<bool ToSecondary>
     SampledAlloc* retain_sample(SampledAlloc* node) noexcept
     {
       if (node == nullptr)
         return nullptr;
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-      ProfileSecondaryAllocator::cancel_pending();
-      node->alloc_ts_ns = static_cast<uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
-      pending_secondary_sample.node = node;
+      if constexpr (ToSecondary)
+      {
+        ProfileSecondaryAllocator::cancel_pending();
+        node->alloc_ts_ns = static_cast<uint64_t>(
+          std::chrono::steady_clock::now().time_since_epoch().count());
+        pending_secondary_sample.node = node;
+        return node;
+      }
 #else
+      static_assert(!ToSecondary, "no profiling secondary allocator built");
+#endif
       SNMALLOC_ASSERT(pending_main_sample_ == nullptr);
       pending_main_sample_ = node;
-#endif
       return node;
     }
 
@@ -101,15 +118,15 @@ namespace snmalloc::profile::spike
         static_cast<int64_t>(object_size * transferred);
     }
 
+    template<bool ToSecondary = refill_default_to_secondary>
     SampledAlloc* prepare_small_sample(
-      smallsizeclass_t sizeclass,
-      size_t object_size,
-      size_t requested) noexcept
+      smallsizeclass_t sizeclass, size_t object_size, size_t requested) noexcept
     {
-#ifndef SNMALLOC_PROFILE_SECONDARY_STORAGE
-      if (pending_main_sample_ != nullptr)
-        return pending_main_sample_;
-#endif
+      if constexpr (!ToSecondary)
+      {
+        if (pending_main_sample_ != nullptr)
+          return pending_main_sample_;
+      }
       int64_t& countdown = small_countdowns_[sizeclass];
       Sampler& sampler = small_samplers_[sizeclass];
       seed(sampler, countdown);
@@ -121,16 +138,18 @@ namespace snmalloc::profile::spike
       if (!fired)
         return nullptr;
       to_requested_units(sampler.last_sample(), requested, object_size);
-      return retain_sample(sampler.last_sample());
+      return retain_sample<ToSecondary>(sampler.last_sample());
     }
 
+    template<bool ToSecondary = refill_default_to_secondary>
     SampledAlloc*
     prepare_large_sample(size_t requested, size_t allocated) noexcept
     {
-#ifndef SNMALLOC_PROFILE_SECONDARY_STORAGE
-      if (pending_main_sample_ != nullptr)
-        return pending_main_sample_;
-#endif
+      if constexpr (!ToSecondary)
+      {
+        if (pending_main_sample_ != nullptr)
+          return pending_main_sample_;
+      }
       seed(large_sampler_, large_countdown_);
       large_countdown_ -= static_cast<int64_t>(requested);
       if (large_countdown_ > 0)
@@ -142,7 +161,7 @@ namespace snmalloc::profile::spike
         SampledAlloc* node = large_sampler_.last_sample();
         if (node != nullptr)
           node->requested_size.store(requested, std::memory_order_relaxed);
-        return retain_sample(node);
+        return retain_sample<ToSecondary>(node);
       }
       return nullptr;
     }
@@ -150,6 +169,11 @@ namespace snmalloc::profile::spike
     SampledAlloc* take_main_sample() noexcept
     {
       return stl::exchange(pending_main_sample_, nullptr);
+    }
+
+    [[nodiscard]] bool has_main_sample() const noexcept
+    {
+      return pending_main_sample_ != nullptr;
     }
 
     void debug_set_small_countdown(

@@ -124,9 +124,27 @@ int main()
     std::cerr << "no secondary sample\n";
     return 1;
   }
-  if (snmalloc::alloc_size(sampled) < 32)
+  const size_t usable = snmalloc::alloc_size(sampled);
+  if (usable != 32 && usable != 64)
   {
-    std::cerr << "secondary alloc_size too small\n";
+    std::cerr << "secondary alloc_size is not the rounded request\n";
+    return 1;
+  }
+  auto* bytes = static_cast<char*>(sampled);
+  if (
+    snmalloc::external_pointer<snmalloc::Start>(bytes + usable - 1) !=
+      sampled ||
+    snmalloc::remaining_bytes(bytes + 5) != usable - 5 ||
+    snmalloc::index_in_object(snmalloc::address_cast(bytes + 5)) != 5)
+  {
+    std::cerr << "secondary interior lookup failed\n";
+    return 1;
+  }
+  bool empty = true;
+  snmalloc::debug_check_empty(&empty);
+  if (empty)
+  {
+    std::cerr << "debug_check_empty missed a live secondary object\n";
     return 1;
   }
   if (
@@ -141,6 +159,49 @@ int main()
   if (Secondary::owns(sampled))
   {
     std::cerr << "freed secondary pointer is still owned\n";
+    return 1;
+  }
+
+  // Many live samples, freed out of order: every one stays findable.
+  constexpr size_t live_count = 512;
+  void* live[live_count];
+  size_t got = 0;
+  for (size_t i = 0; i < 1u << 20 && got < live_count; i++)
+  {
+    void* p = snmalloc::alloc(48);
+    if (Secondary::owns(p))
+      live[got++] = p;
+    else
+      snmalloc::dealloc(p);
+  }
+  if (got != live_count)
+  {
+    std::cerr << "collected only " << got << " secondary samples\n";
+    return 1;
+  }
+  for (size_t step = 0; step < 2; step++)
+  {
+    for (size_t i = step; i < live_count; i += 2)
+    {
+      for (size_t j = step; j < live_count; j += 2)
+      {
+        if (j >= i && !Secondary::owns(live[j]))
+        {
+          std::cerr << "live secondary sample lost\n";
+          return 1;
+        }
+      }
+      snmalloc::dealloc(live[i]);
+      if (Secondary::owns(live[i]))
+      {
+        std::cerr << "freed secondary sample still owned\n";
+        return 1;
+      }
+    }
+  }
+  if (snmalloc::profile::SamplerGlobals::list().debug_count() != baseline)
+  {
+    std::cerr << "secondary samples did not drain\n";
     return 1;
   }
 #endif

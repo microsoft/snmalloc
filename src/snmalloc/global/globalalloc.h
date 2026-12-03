@@ -38,6 +38,67 @@ namespace snmalloc
     AllocPool<Config_>::restore(first, last);
   }
 
+  namespace detail
+  {
+    template<typename SA>
+    auto secondary_lookup(uintptr_t a, uintptr_t& start, size_t& size, int)
+      -> decltype(SA::lookup(a, start, size))
+    {
+      return SA::lookup(a, start, size);
+    }
+
+    template<typename SA>
+    bool secondary_lookup(uintptr_t, uintptr_t&, size_t&, long)
+    {
+      return false;
+    }
+
+    template<typename SA>
+    auto secondary_is_empty(int) -> decltype(SA::debug_is_empty())
+    {
+      return SA::debug_is_empty();
+    }
+
+    template<typename SA>
+    bool secondary_is_empty(long)
+    {
+      return true;
+    }
+
+    /**
+     * If a secondary allocator that tracks object bounds owns `p`, set
+     * `start` and `size` to its object. Main-heap pointers return false
+     * after one pagemap read.
+     */
+    template<SNMALLOC_CONCEPT(IsConfig) Config_>
+    SNMALLOC_FAST_PATH_INLINE bool secondary_object(
+      address_t p,
+      const typename Config_::PagemapEntry& entry,
+      address_t& start,
+      size_t& size)
+    {
+      if constexpr (Config_::SecondaryAllocator::pass_through)
+      {
+        UNUSED(p, entry, start, size);
+        return false;
+      }
+      else
+      {
+        static_assert(
+          sizeof(address_t) == sizeof(uintptr_t),
+          "secondary lookup needs address_t to be an integer address");
+        uintptr_t s = 0;
+        if (
+          SNMALLOC_LIKELY(entry.is_owned()) ||
+          !secondary_lookup<typename Config_::SecondaryAllocator>(
+            static_cast<uintptr_t>(p), s, size, 0))
+          return false;
+        start = static_cast<address_t>(s);
+        return true;
+      }
+    }
+  } // namespace detail
+
   /**
     If you pass a pointer to a bool, then it returns whether all the
     allocators are empty. If you don't pass a pointer to a bool, then will
@@ -90,11 +151,18 @@ namespace snmalloc
       }
     }
 
+    const bool secondary_okay =
+      detail::secondary_is_empty<typename Config_::SecondaryAllocator>(0);
+    okay = okay && secondary_okay;
+
     if (result != nullptr)
     {
       *result = okay;
       return;
     }
+
+    if (!secondary_okay)
+      error("debug_check_empty: secondary allocator still has live objects");
 
     // Redo check so abort is on allocator with allocation left.
     if (!okay)
@@ -144,6 +212,10 @@ namespace snmalloc
   size_t SNMALLOC_FAST_PATH_INLINE remaining_bytes(address_t p)
   {
     const auto& entry = Config_::Backend::template get_metaentry<true>(p);
+    address_t start;
+    size_t size;
+    if (detail::secondary_object<Config_>(p, entry, start, size))
+      return start + size - p;
 
     auto sizeclass = entry.get_sizeclass();
     return snmalloc::remaining_bytes(sizeclass, p);
@@ -165,6 +237,10 @@ namespace snmalloc
   static inline size_t index_in_object(address_t p)
   {
     const auto& entry = Config_::Backend::template get_metaentry<true>(p);
+    address_t start;
+    size_t size;
+    if (detail::secondary_object<Config_>(p, entry, start, size))
+      return p - start;
 
     auto sizeclass = entry.get_sizeclass();
     return snmalloc::index_in_object(sizeclass, p);

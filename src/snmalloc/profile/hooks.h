@@ -8,10 +8,17 @@
 // build compiles them away and never pulls in the profiler headers.
 
 #include "../ds_core/defines.h"
+#include "secondary_traits.h"
 
 namespace snmalloc::profile
 {
   struct SampledAlloc;
+
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
+  inline constexpr bool refill_sampling = true;
+#else
+  inline constexpr bool refill_sampling = false;
+#endif
 
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
@@ -28,8 +35,8 @@ namespace snmalloc::profile
   on_realloc(void* p, size_t requested, size_t allocated) noexcept;
 
   template<typename Config>
-  SNMALLOC_FAST_PATH_INLINE void on_dealloc(
-    void* p, const typename Config::PagemapEntry& entry) noexcept;
+  SNMALLOC_FAST_PATH_INLINE void
+  on_dealloc(void* p, const typename Config::PagemapEntry& entry) noexcept;
 
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void finalize_prepared_alloc(

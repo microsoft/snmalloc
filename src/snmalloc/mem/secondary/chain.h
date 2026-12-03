@@ -2,6 +2,9 @@
 
 #include "snmalloc/ds_core/defines.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 namespace snmalloc
 {
   template<typename First, typename Second>
@@ -17,6 +20,31 @@ namespace snmalloc
     template<typename>
     static void cancel_pending(long) noexcept
     {}
+
+    template<typename T>
+    static auto lookup(uintptr_t a, uintptr_t& start, size_t& size, int)
+      -> decltype(T::lookup(a, start, size))
+    {
+      return T::lookup(a, start, size);
+    }
+
+    template<typename>
+    static bool lookup(uintptr_t, uintptr_t&, size_t&, long)
+    {
+      return false;
+    }
+
+    template<typename T>
+    static auto debug_is_empty(int) -> decltype(T::debug_is_empty())
+    {
+      return T::debug_is_empty();
+    }
+
+    template<typename>
+    static bool debug_is_empty(long)
+    {
+      return true;
+    }
 
   public:
     static constexpr inline bool pass_through = false;
@@ -56,6 +84,17 @@ namespace snmalloc
       if (First::owns(pointer))
         return First::alloc_size(pointer);
       return Second::alloc_size(pointer);
+    }
+
+    static bool lookup(uintptr_t a, uintptr_t& start, size_t& size)
+    {
+      return lookup<First>(a, start, size, 0) ||
+        lookup<Second>(a, start, size, 0);
+    }
+
+    static bool debug_is_empty()
+    {
+      return debug_is_empty<First>(0) && debug_is_empty<Second>(0);
     }
   };
 } // namespace snmalloc

@@ -24,6 +24,7 @@
 #include "sampled_alloc.h"
 #include "sampled_list.h"
 #include "sampler.h"
+#include "secondary_traits.h"
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
 #  include "spike_secondary.h"
 #endif
@@ -170,8 +171,8 @@ namespace snmalloc::profile
    * `clear_profile_slot` makes double-free and cross-thread free safe.
    */
   template<typename Config>
-  SNMALLOC_FAST_PATH_INLINE void record_dealloc(
-    void* p, const typename Config::PagemapEntry& entry) noexcept
+  SNMALLOC_FAST_PATH_INLINE void
+  record_dealloc(void* p, const typename Config::PagemapEntry& entry) noexcept
   {
     if constexpr (!config_has_profile_slot_v<Config>)
     {
@@ -498,28 +499,35 @@ namespace snmalloc::profile
 
 #ifdef SNMALLOC_PROFILE
   // Definitions of the entry points declared in profile/hooks.h, which is
-  // also where the non-profile build's no-op versions live.
+  // also where the non-profile build's no-op versions live. A Config whose
+  // secondary allocator holds the samples records them there, so its hooks
+  // do nothing here.
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
   prepare_alloc(size_t requested, size_t allocated) noexcept
   {
 #  if defined(SNMALLOC_PROFILE_SECONDARY_STORAGE) && \
     !defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
-    spike::prepare_current_countdown_sample(requested, allocated);
-#  else
-    UNUSED(requested, allocated);
+    if constexpr (samples_in_secondary_v<Config>)
+    {
+      spike::prepare_current_countdown_sample(requested, allocated);
+      return;
+    }
 #  endif
+    UNUSED(requested, allocated);
   }
 
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
   on_alloc(void* p, size_t requested, size_t allocated) noexcept
   {
-#  if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) || \
-    defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#  if defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
     UNUSED(p, requested, allocated);
 #  else
-    record_alloc<Config>(p, requested, allocated);
+    if constexpr (samples_in_secondary_v<Config>)
+      UNUSED(p, requested, allocated);
+    else
+      record_alloc<Config>(p, requested, allocated);
 #  endif
   }
 
@@ -527,23 +535,25 @@ namespace snmalloc::profile
   SNMALLOC_FAST_PATH_INLINE void
   on_realloc(void* p, size_t requested, size_t allocated) noexcept
   {
-#  if defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
-    UNUSED(p, requested, allocated);
-#  else
-    record_realloc<Config>(p, requested, allocated);
-#  endif
+    if constexpr (samples_in_secondary_v<Config>)
+      UNUSED(p, requested, allocated);
+    else
+      record_realloc<Config>(p, requested, allocated);
   }
 
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
   on_dealloc(void* p, const typename Config::PagemapEntry& entry) noexcept
   {
-#  if defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
-    UNUSED(p);
-    UNUSED(entry);
-#  else
-    record_dealloc<Config>(p, entry);
-#  endif
+    if constexpr (samples_in_secondary_v<Config>)
+    {
+      UNUSED(p);
+      UNUSED(entry);
+    }
+    else
+    {
+      record_dealloc<Config>(p, entry);
+    }
   }
 #endif
 } // namespace snmalloc::profile

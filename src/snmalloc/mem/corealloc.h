@@ -309,7 +309,7 @@ namespace snmalloc
     }
 
     friend class ThreadAlloc;
-    constexpr Allocator(bool) {};
+    constexpr Allocator(bool){};
 
   public:
     /**
@@ -662,21 +662,22 @@ namespace snmalloc
       smallsizeclass_t sizeclass,
       size_t size) noexcept(noexcept(Conts::failure(0)))
     {
-#if defined(SNMALLOC_PROFILE_SECONDARY_STORAGE) && \
-  !defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
-      if (
-        void* secondary = Config::SecondaryAllocator::allocate(
-          [size]() -> stl::Pair<size_t, size_t> {
-            return {size, natural_alignment(size)};
-          }))
+      if constexpr (
+        profile::samples_in_secondary_v<Config> && !profile::refill_sampling)
       {
-        secondary = Conts::success(secondary, size, true);
-        return CheckInit::check_init(
-          [secondary]() { return secondary; },
-          [](Allocator*, void* result) { return result; },
-          secondary);
+        if (
+          void* secondary = Config::SecondaryAllocator::allocate(
+            [size]() -> stl::Pair<size_t, size_t> {
+              return {size, natural_alignment(size)};
+            }))
+        {
+          secondary = Conts::success(secondary, size, true);
+          return CheckInit::check_init(
+            [secondary]() { return secondary; },
+            [](Allocator*, void* result) { return result; },
+            secondary);
+        }
       }
-#endif
       auto domesticate =
         [this](freelist::QueuePtr p) SNMALLOC_FAST_PATH_LAMBDA {
           return capptr_domesticate<Config>(backend_state_ptr(), p);
@@ -754,8 +755,10 @@ namespace snmalloc
 
           // Check if secondary allocator wants to offer the memory
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-              (void)profile::spike::refill_sampler.prepare_large_sample(
-                size, round_size(size));
+              (void)
+                profile::spike::refill_sampler.template prepare_large_sample<
+                  profile::samples_in_secondary_v<Config>>(
+                  size, round_size(size));
 #endif
               void* result = Config::SecondaryAllocator::allocate(
                 [size]() -> stl::Pair<size_t, size_t> {
@@ -763,8 +766,7 @@ namespace snmalloc
                 });
               if (result != nullptr)
               {
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
                 profile::cancel_prepared_alloc(
                   profile::spike::refill_sampler.take_main_sample());
 #endif
@@ -801,8 +803,7 @@ namespace snmalloc
                 // `success`.
                 auto p = capptr_reveal(
                   capptr_chunk_is_alloc(capptr_to_user_address_control(chunk)));
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
                 profile::finalize_prepared_alloc<Config>(
                   p,
                   size,
@@ -812,8 +813,7 @@ namespace snmalloc
                 return Conts::success(p, size);
               }
 
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
               profile::cancel_prepared_alloc(
                 profile::spike::refill_sampler.take_main_sample());
 #endif
@@ -834,20 +834,21 @@ namespace snmalloc
 #else
     SNMALLOC_FAST_PATH
 #endif
-      void* small_refill(
+      void*
+      small_refill(
         smallsizeclass_t sizeclass,
         freelist::Iter<>& fast_free_list,
         size_t size) noexcept(noexcept(Conts::failure(0)))
     {
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-#  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-      (void)profile::spike::refill_sampler.prepare_small_sample(
-        sizeclass, sizeclass_to_size(sizeclass), size);
-#  else
-      auto* prepared_sample =
-        profile::spike::refill_sampler.prepare_small_sample(
+      // A sample bound for the secondary allocator is consumed by the
+      // `allocate` call below, so only a main-heap sample is carried on.
+      profile::SampledAlloc* prepared_sample =
+        profile::spike::refill_sampler.template prepare_small_sample<
+          profile::samples_in_secondary_v<Config>>(
           sizeclass, sizeclass_to_size(sizeclass), size);
-#  endif
+      if constexpr (profile::samples_in_secondary_v<Config>)
+        prepared_sample = nullptr;
 #endif
       void* result = Config::SecondaryAllocator::allocate(
         [size]() -> stl::Pair<size_t, size_t> {
@@ -856,8 +857,7 @@ namespace snmalloc
 
       if (result != nullptr)
       {
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
         profile::cancel_prepared_alloc(
           profile::spike::refill_sampler.take_main_sample());
 #endif
@@ -888,8 +888,7 @@ namespace snmalloc
                 sizeclass,
                 fast_free_list,
                 size
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
                 ,
                 prepared_sample
 #endif
@@ -911,11 +910,7 @@ namespace snmalloc
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
         size_t limit = profile::spike::refill_sampler.transfer_limit(
           sizeclass, sizeclass_to_size(sizeclass));
-#  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-        const size_t sample_count = 0;
-#  else
         const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
-#  endif
         uint16_t transferred = 0;
         auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
           domesticate,
@@ -944,8 +939,7 @@ namespace snmalloc
 
         alloc_stats.on_small_refill(sizeclass);
         auto r = finish_alloc<Conts>(p, size);
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
         profile::finalize_prepared_alloc<Config>(
           r,
           size,
@@ -958,8 +952,7 @@ namespace snmalloc
         sizeclass,
         fast_free_list,
         size
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
         ,
         prepared_sample
 #endif
@@ -971,8 +964,7 @@ namespace snmalloc
       smallsizeclass_t sizeclass,
       freelist::Iter<>& fast_free_list,
       size_t size
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
       ,
       profile::SampledAlloc* prepared_sample
 #endif
@@ -983,8 +975,7 @@ namespace snmalloc
          size,
          sizeclass,
          &fast_free_list
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
          ,
          prepared_sample
 #endif
@@ -1008,8 +999,7 @@ namespace snmalloc
 
           if (slab == nullptr)
           {
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
             profile::cancel_prepared_alloc(
               profile::spike::refill_sampler.take_main_sample());
 #endif
@@ -1030,11 +1020,7 @@ namespace snmalloc
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
           size_t limit =
             profile::spike::refill_sampler.transfer_limit(sizeclass, rsize);
-#  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-          const size_t sample_count = 0;
-#  else
           const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
-#  endif
           uint16_t transferred = 0;
           auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
             domesticate,
@@ -1063,8 +1049,7 @@ namespace snmalloc
 
           alloc_stats.on_small_refill(sizeclass);
           auto r = finish_alloc<Conts>(p, size);
-#if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
-  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
           profile::finalize_prepared_alloc<Config>(
             r, size, rsize, profile::spike::refill_sampler.take_main_sample());
 #endif

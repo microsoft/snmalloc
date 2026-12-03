@@ -1,15 +1,19 @@
 #pragma once
 
 #include "../ds/sizeclasstable.h"
+#include "../ds_aal/flaglock.h"
 #include "../ds_core/defines.h"
 #include "allocation_sample_list.h"
 #include "lifetime_histogram.h"
+#include "node_pool.h"
 #include "reentrancy_guard.h"
 #include "sampler.h"
+#include "secondary_traits.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <stddef.h>
 
 #if defined(_WIN32)
@@ -48,6 +52,14 @@ namespace snmalloc::profile::spike
     }
   }
 
+  /**
+   * Holds sampled allocations outside the main heap, one OS mapping each.
+   *
+   * Every live block owns a sample, so there are at most `NodePool`
+   * capacity live blocks. They are kept in an array sorted by address, so
+   * exact and interior lookups are a binary search. A few freed mappings are
+   * cached for reuse; the rest are returned to the OS.
+   */
   class ProfileSecondaryAllocator
   {
     struct Block
@@ -55,38 +67,26 @@ namespace snmalloc::profile::spike
       Block* next;
       void* user;
       size_t capacity;
+      size_t usable;
       size_t mapping_size;
       SampledAlloc* sample;
-      bool active;
     };
 
-    static inline std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
-    static inline Block* blocks_ = nullptr;
+    static constexpr size_t kIndexCapacity = NodePool<>::capacity();
+    static constexpr size_t kMaxCachedBlocks = 16;
+    static constexpr size_t kMaxCachedBytes = size_t{1} << 20;
 
-    class Guard
-    {
-      bool held_{true};
+    static inline FlagWord lock_{};
+    static inline Block** live_ = nullptr;
+    static inline size_t live_count_ = 0;
+    static inline Block* cache_ = nullptr;
+    static inline size_t cached_blocks_ = 0;
+    static inline size_t cached_bytes_ = 0;
 
-    public:
-      Guard() noexcept
-      {
-        while (lock_.test_and_set(std::memory_order_acquire))
-        {
-        }
-      }
-
-      ~Guard() noexcept
-      {
-        if (held_)
-          lock_.clear(std::memory_order_release);
-      }
-
-      void release() noexcept
-      {
-        lock_.clear(std::memory_order_release);
-        held_ = false;
-      }
-    };
+    // Covers every live block, so a foreign pointer is rejected without
+    // taking the lock.
+    static inline std::atomic<uintptr_t> lo_{UINTPTR_MAX};
+    static inline std::atomic<uintptr_t> hi_{0};
 
     static size_t page_size() noexcept
     {
@@ -117,14 +117,164 @@ namespace snmalloc::profile::spike
 #endif
     }
 
-    static Block* find(const void* pointer, bool active_only) noexcept
+    static void unmap(void* p, size_t bytes) noexcept
     {
-      for (Block* b = blocks_; b != nullptr; b = b->next)
+#if defined(_WIN32)
+      UNUSED(bytes);
+      ::VirtualFree(p, 0, MEM_RELEASE);
+#else
+      ::munmap(p, bytes);
+#endif
+    }
+
+    static uintptr_t start_of(const Block* b) noexcept
+    {
+      return reinterpret_cast<uintptr_t>(b->user);
+    }
+
+    static bool maybe_live(uintptr_t a) noexcept
+    {
+      return a >= lo_.load(std::memory_order_acquire) &&
+        a < hi_.load(std::memory_order_acquire);
+    }
+
+    /// Number of live blocks starting at or below `a`. Lock held.
+    static size_t upper_bound(uintptr_t a) noexcept
+    {
+      size_t lo = 0;
+      size_t hi = live_count_;
+      while (lo < hi)
       {
-        if (b->user == pointer && (!active_only || b->active))
+        const size_t mid = lo + (hi - lo) / 2;
+        if (start_of(live_[mid]) <= a)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      return lo;
+    }
+
+    /// Index of the live block containing `a`, or `live_count_`. Lock held.
+    static size_t index_containing(uintptr_t a) noexcept
+    {
+      const size_t i = upper_bound(a);
+      if (i == 0)
+        return live_count_;
+      const Block* b = live_[i - 1];
+      return a < start_of(b) + b->usable ? i - 1 : live_count_;
+    }
+
+    static Block* find_exact(const void* p) noexcept
+    {
+      const size_t i = index_containing(reinterpret_cast<uintptr_t>(p));
+      if (i == live_count_ || live_[i]->user != p)
+        return nullptr;
+      return live_[i];
+    }
+
+    static void publish_bounds() noexcept
+    {
+      if (live_count_ == 0)
+      {
+        lo_.store(UINTPTR_MAX, std::memory_order_release);
+        hi_.store(0, std::memory_order_release);
+        return;
+      }
+      const Block* last = live_[live_count_ - 1];
+      lo_.store(start_of(live_[0]), std::memory_order_release);
+      hi_.store(start_of(last) + last->usable, std::memory_order_release);
+    }
+
+    /// Lock held.
+    static bool insert_live(Block* b) noexcept
+    {
+      if (live_ == nullptr)
+      {
+        live_ = static_cast<Block**>(map(kIndexCapacity * sizeof(Block*)));
+        if (live_ == nullptr)
+          return false;
+      }
+      if (live_count_ == kIndexCapacity)
+        return false;
+      const size_t i = upper_bound(start_of(b));
+      std::memmove(
+        &live_[i + 1], &live_[i], (live_count_ - i) * sizeof(Block*));
+      live_[i] = b;
+      live_count_++;
+      publish_bounds();
+      return true;
+    }
+
+    /// Lock held.
+    static Block* remove_live(const void* p) noexcept
+    {
+      if (live_count_ == 0)
+        return nullptr;
+      const size_t i = index_containing(reinterpret_cast<uintptr_t>(p));
+      if (i == live_count_ || live_[i]->user != p)
+        return nullptr;
+      Block* b = live_[i];
+      std::memmove(
+        &live_[i], &live_[i + 1], (live_count_ - i - 1) * sizeof(Block*));
+      live_count_--;
+      publish_bounds();
+      return b;
+    }
+
+    static Block* take_cached(size_t capacity, size_t align) noexcept
+    {
+      FlagLock guard{lock_};
+      for (Block** link = &cache_; *link != nullptr; link = &(*link)->next)
+      {
+        Block* b = *link;
+        if (b->capacity >= capacity && (start_of(b) & (align - 1)) == 0)
+        {
+          *link = b->next;
+          cached_blocks_--;
+          cached_bytes_ -= b->mapping_size;
           return b;
+        }
       }
       return nullptr;
+    }
+
+    static void release_block(Block* b) noexcept
+    {
+      {
+        FlagLock guard{lock_};
+        if (
+          cached_blocks_ < kMaxCachedBlocks &&
+          b->mapping_size <= kMaxCachedBytes - cached_bytes_)
+        {
+          b->next = cache_;
+          cache_ = b;
+          cached_blocks_++;
+          cached_bytes_ += b->mapping_size;
+          return;
+        }
+      }
+      unmap(b, b->mapping_size);
+    }
+
+    static Block* map_block(size_t capacity, size_t align) noexcept
+    {
+      const size_t page = page_size();
+      const size_t align_slop = align - 1;
+      if (capacity > SIZE_MAX - sizeof(Block) - align_slop - (page - 1))
+        return nullptr;
+      const size_t needed = sizeof(Block) + align_slop + capacity;
+      const size_t mapping_size = (needed + page - 1) & ~(page - 1);
+      void* mapping = map(mapping_size);
+      if (mapping == nullptr)
+        return nullptr;
+      Block* block = new (mapping) Block{};
+      uintptr_t user = reinterpret_cast<uintptr_t>(block + 1);
+      user = (user + align - 1) & ~(align - 1);
+      block->user = reinterpret_cast<void*>(user);
+      block->capacity =
+        mapping_size - (user - reinterpret_cast<uintptr_t>(block));
+      block->mapping_size = mapping_size;
+      return block;
     }
 
   public:
@@ -156,8 +306,8 @@ namespace snmalloc::profile::spike
         cancel_pending();
         return nullptr;
       }
-      const size_t capacity = round_size(size);
-      if (capacity < size)
+      const size_t usable = round_size(size);
+      if (usable < size)
       {
         cancel_pending();
         return nullptr;
@@ -165,60 +315,33 @@ namespace snmalloc::profile::spike
       if (align < alignof(void*))
         align = alignof(void*);
 
-      Guard guard;
-      Block* block = nullptr;
-      for (Block* b = blocks_; b != nullptr; b = b->next)
-      {
-        if (
-          !b->active && b->capacity >= capacity &&
-          (reinterpret_cast<uintptr_t>(b->user) & (align - 1)) == 0)
-        {
-          block = b;
-          break;
-        }
-      }
-
+      Block* block = take_cached(usable, align);
+      if (block == nullptr)
+        block = map_block(usable, align);
       if (block == nullptr)
       {
-        const size_t page = page_size();
-        const size_t align_slop = align - 1;
-        if (
-          sizeof(Block) > SIZE_MAX - align_slop ||
-          capacity > SIZE_MAX - sizeof(Block) - align_slop)
-        {
-          cancel_pending();
-          return nullptr;
-        }
-        const size_t needed = sizeof(Block) + align_slop + capacity;
-        if (needed > SIZE_MAX - (page - 1))
-        {
-          cancel_pending();
-          return nullptr;
-        }
-        const size_t mapping_size = (needed + page - 1) & ~(page - 1);
-        void* mapping = map(mapping_size);
-        if (mapping == nullptr)
-        {
-          cancel_pending();
-          return nullptr;
-        }
-        block = new (mapping) Block{};
-        uintptr_t user = reinterpret_cast<uintptr_t>(block + 1);
-        user = (user + align - 1) & ~(align - 1);
-        block->user = reinterpret_cast<void*>(user);
-        block->capacity = capacity;
-        block->mapping_size = mapping_size;
-        block->next = blocks_;
-        blocks_ = block;
+        cancel_pending();
+        return nullptr;
+      }
+      block->usable = usable;
+      block->sample = sample;
+
+      bool inserted;
+      {
+        FlagLock guard{lock_};
+        inserted = insert_live(block);
+      }
+      if (!inserted)
+      {
+        release_block(block);
+        cancel_pending();
+        return nullptr;
       }
 
-      block->active = true;
-      block->sample = sample;
-      sample->alloc_addr = reinterpret_cast<uintptr_t>(block->user);
+      sample->alloc_addr = start_of(block);
       sample->requested_size.store(size, std::memory_order_relaxed);
-      sample->allocated_size.store(block->capacity, std::memory_order_relaxed);
+      sample->allocated_size.store(usable, std::memory_order_relaxed);
       pending_secondary_sample.node = nullptr;
-      guard.release();
       SamplerGlobals::list().push(sample);
       {
         ReentrancyGuard broadcast_guard;
@@ -230,17 +353,20 @@ namespace snmalloc::profile::spike
     SNMALLOC_FAST_PATH
     static void deallocate(void* pointer)
     {
-      Guard guard;
-      Block* block = find(pointer, true);
+      Block* block = nullptr;
+      if (maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+      {
+        FlagLock guard{lock_};
+        block = remove_live(pointer);
+      }
       snmalloc_check_client(
         mitigations(sanity_checks),
         block != nullptr,
         "Not allocated by profiling secondary allocator");
       if (block == nullptr)
         return;
-      SampledAlloc* sample = block->sample;
-      block->sample = nullptr;
-      block->active = false;
+
+      SampledAlloc* sample = stl::exchange(block->sample, nullptr);
       if (sample != nullptr)
       {
         const uint64_t now = static_cast<uint64_t>(
@@ -251,21 +377,56 @@ namespace snmalloc::profile::spike
         SamplerGlobals::list().remove(sample);
         SamplerGlobals::pool().release(sample);
       }
+      release_block(block);
     }
 
     SNMALLOC_FAST_PATH
     static size_t alloc_size(const void* pointer)
     {
-      Guard guard;
-      Block* block = find(pointer, true);
-      return block == nullptr ? 0 : block->capacity;
+      if (!maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+        return 0;
+      FlagLock guard{lock_};
+      Block* block = find_exact(pointer);
+      return block == nullptr ? 0 : block->usable;
     }
 
     SNMALLOC_FAST_PATH
     static bool owns(const void* pointer)
     {
-      Guard guard;
-      return find(pointer, true) != nullptr;
+      if (!maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+        return false;
+      FlagLock guard{lock_};
+      return find_exact(pointer) != nullptr;
+    }
+
+    /**
+     * If `a` is inside a live block, set `start` and `size` to that block's
+     * start and usable size.
+     */
+    static bool lookup(uintptr_t a, uintptr_t& start, size_t& size) noexcept
+    {
+      if (!maybe_live(a))
+        return false;
+      FlagLock guard{lock_};
+      const size_t i = index_containing(a);
+      if (i == live_count_)
+        return false;
+      start = start_of(live_[i]);
+      size = live_[i]->usable;
+      return true;
+    }
+
+    static bool debug_is_empty() noexcept
+    {
+      FlagLock guard{lock_};
+      return live_count_ == 0;
     }
   };
 } // namespace snmalloc::profile::spike
+
+namespace snmalloc::profile
+{
+  template<>
+  inline constexpr bool
+    secondary_holds_samples_v<spike::ProfileSecondaryAllocator> = true;
+} // namespace snmalloc::profile
