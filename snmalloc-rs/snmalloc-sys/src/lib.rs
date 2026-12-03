@@ -122,13 +122,13 @@ pub struct snmalloc_full_stats {
     /// Cumulative bytes decommitted back to the OS.
     pub bytes_decommitted_to_os: u64,
 
-    /// Allocations satisfied entirely on the fast path.
+    /// Small allocations served from a thread's free list.
     pub fast_path_allocs: u64,
-    /// Allocations that fell through to the slow path.
+    /// Small allocations that refilled the free list.
     pub slow_path_allocs: u64,
-    /// Deallocations satisfied entirely on the fast path.
+    /// Small-object frees by the owning thread.
     pub fast_path_deallocs: u64,
-    /// Deallocations routed to a remote allocator.
+    /// Small-object frees by another thread.
     pub remote_deallocs: u64,
     /// Number of times the cross-thread message queue has been drained.
     pub message_queue_drains: u64,
