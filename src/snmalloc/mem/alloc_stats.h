@@ -449,8 +449,7 @@ namespace snmalloc
         smallsizeclass_t sc = sc_full.as_small();
         size_t objsize = sizeclass_full_to_size(sc_full);
         size_t length = delta_bytes / objsize;
-        sizeclass.live_count[sc].fetch_sub(
-          length, stl::memory_order_relaxed);
+        sizeclass.live_count[sc].fetch_sub(length, stl::memory_order_relaxed);
       }
 #else
       UNUSED(sc_full, delta_bytes);

@@ -160,8 +160,8 @@ namespace
    * can compare against a sorted expected set without depending on
    * `for_each`'s (unspecified) traversal order.
    */
-  void collect_sorted(
-    snmalloc::RBTree<Rep, true>& tree, std::vector<Rep::key>& out)
+  void
+  collect_sorted(snmalloc::RBTree<Rep, true>& tree, std::vector<Rep::key>& out)
   {
     out.clear();
     tree.for_each([&](Rep::key k) { out.push_back(k); });

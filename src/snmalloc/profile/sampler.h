@@ -256,8 +256,8 @@ namespace snmalloc::profile
         // Draw the first countdown from Exp(rate) rather than sampling the
         // first allocation outright, which would bias the estimator.
         seed_prng_if_needed();
-        hot_.bytes_until_sample = subtract_request(
-          draw_exponential(rate, prng_step()), requested_size);
+        hot_.bytes_until_sample =
+          subtract_request(draw_exponential(rate, prng_step()), requested_size);
         interval_at_capture_ = rate;
         if (hot_.bytes_until_sample > 0)
         {
@@ -273,12 +273,10 @@ namespace snmalloc::profile
       // to T - counter after the request has been subtracted.
       // The countdown was drawn with the previous rate, so weight with it.
       const uint64_t drawn = interval_at_capture_;
-      const uint64_t overshoot =
-        hot_.bytes_until_sample < 0 ?
+      const uint64_t overshoot = hot_.bytes_until_sample < 0 ?
         static_cast<uint64_t>(-(hot_.bytes_until_sample + 1)) + 1 :
         0;
-      weight_ =
-        overshoot > UINT64_MAX - drawn ? UINT64_MAX : drawn + overshoot;
+      weight_ = overshoot > UINT64_MAX - drawn ? UINT64_MAX : drawn + overshoot;
       interval_at_capture_ = rate;
 
       // Start beyond this allocation. The weight above represents all sample
@@ -392,8 +390,7 @@ namespace snmalloc::profile
       const double x = -std::log(u); // in (0, 36.7]
       const double bytes = static_cast<double>(mean) * x;
       // +1 keeps the countdown moving when `bytes` rounds to zero.
-      if (SNMALLOC_UNLIKELY(
-            bytes >= static_cast<double>(INT64_MAX - 1)))
+      if (SNMALLOC_UNLIKELY(bytes >= static_cast<double>(INT64_MAX - 1)))
         return INT64_MAX;
       return static_cast<int64_t>(bytes) + 1;
     }
@@ -447,8 +444,7 @@ namespace snmalloc::profile
     size_t allocated_size,
     bool publish = true) noexcept
   {
-    bytes_until_sample =
-      subtract_request(bytes_until_sample, requested_size);
+    bytes_until_sample = subtract_request(bytes_until_sample, requested_size);
     if (SNMALLOC_LIKELY(bytes_until_sample > 0))
       return false;
 

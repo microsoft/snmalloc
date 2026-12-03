@@ -72,8 +72,7 @@ namespace snmalloc::profile
     std::vector<Entry> entries;
 
     SamplerGlobals::list().snapshot([&](SampledAlloc* node) noexcept {
-      const size_t sz =
-        node->allocated_size.load(std::memory_order_relaxed);
+      const size_t sz = node->allocated_size.load(std::memory_order_relaxed);
       if (sz == 0)
         return;
       Entry e{node->alloc_addr, sz, {}, 0};
@@ -116,8 +115,8 @@ namespace snmalloc::profile
 
     // Clamp the depth so a corrupt `stack_depth` cannot read out of bounds.
     LookupFrames out;
-    const size_t depth = cand.depth <= MaxStackFrames ? cand.depth :
-                                                       MaxStackFrames;
+    const size_t depth =
+      cand.depth <= MaxStackFrames ? cand.depth : MaxStackFrames;
     out.depth = depth;
     out.base_addr = cand.base;
     out.allocated_size = cand.size;

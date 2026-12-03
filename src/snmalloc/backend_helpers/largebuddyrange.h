@@ -462,7 +462,8 @@ namespace snmalloc
        */
       void touch_bucket(size_t idx)
       {
-        if constexpr (MANAGES_COMMITTED_MEMORY && pal_supports<Time, DefaultPal>)
+        if constexpr (
+          MANAGES_COMMITTED_MEMORY && pal_supports<Time, DefaultPal>)
         {
           last_touched_ms[idx] = DefaultPal::time_in_ms();
         }
@@ -520,6 +521,7 @@ namespace snmalloc
           next_sweep_due_ms = now + decay_ms;
         }
       }
+
       ///@}
 
       /**
@@ -714,10 +716,9 @@ namespace snmalloc
         }
 
         size_t landed_size_bits = 0;
-        auto overflow =
-          capptr::Arena<void>::unsafe_from(reinterpret_cast<void*>(
-            buddy_large.add_block(
-              base.unsafe_uintptr(), size, &landed_size_bits)));
+        auto overflow = capptr::Arena<void>::unsafe_from(
+          reinterpret_cast<void*>(buddy_large.add_block(
+            base.unsafe_uintptr(), size, &landed_size_bits)));
 
         if (overflow == nullptr)
         {

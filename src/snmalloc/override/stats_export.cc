@@ -6,7 +6,9 @@
 
 #include "snmalloc/global/stats_export.h"
 
+// rust_config.h must come first: it defines SNMALLOC_PROVIDE_OWN_CONFIG.
 #include "rust_config.h"
+// Then the allocator, which uses that config.
 #include "../snmalloc.h"
 
 // SNMALLOC_PROFILE produces the lifetime histogram; SNMALLOC_STATS_FULL is
@@ -110,8 +112,7 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
       agg.slow_path_allocs.load(stl::memory_order_relaxed);
     out->fast_path_deallocs =
       agg.fast_path_deallocs.load(stl::memory_order_relaxed);
-    out->remote_deallocs =
-      agg.remote_deallocs.load(stl::memory_order_relaxed);
+    out->remote_deallocs = agg.remote_deallocs.load(stl::memory_order_relaxed);
     out->message_queue_drains =
       agg.message_queue_drains.load(stl::memory_order_relaxed);
     out->cross_thread_messages_received =
@@ -133,15 +134,14 @@ snmalloc_get_full_stats(struct snmalloc_full_stats* out)
         sc_agg.live_count[i].load(stl::memory_order_relaxed);
       const uint64_t dealloc =
         sc_agg.cumulative_dealloc[i].load(stl::memory_order_relaxed);
-      out->total_live_bytes_by_class[i] = live *
-        sizeclass_to_size(static_cast<smallsizeclass_t>(i));
+      out->total_live_bytes_by_class[i] =
+        live * sizeclass_to_size(static_cast<smallsizeclass_t>(i));
       out->total_live_count_by_class[i] = live;
       // Cumulative allocations are not tracked on the hot path either; they
       // follow from `live_count + cumulative_dealloc`.  A concurrent producer
       // can leave the two summands momentarily out of step, so the derived
       // total can be off by a few.
-      out->cumulative_alloc_by_class[i] =
-        live + dealloc;
+      out->cumulative_alloc_by_class[i] = live + dealloc;
       out->cumulative_dealloc_by_class[i] = dealloc;
     }
 #  endif // SNMALLOC_STATS_FULL

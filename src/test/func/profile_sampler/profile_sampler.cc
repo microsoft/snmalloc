@@ -542,8 +542,7 @@ namespace
     constexpr size_t R = 64;
     Sampler::set_sampling_rate(R);
     for (size_t i = 0; i < 1000 && !s.record_alloc(R); ++i)
-    {
-    }
+    {}
 
     Sampler::set_sampling_rate(size_t{1} << 30);
     bool fired = false;
@@ -575,9 +574,7 @@ namespace
     check(
       !s.record_alloc((64 * 1024) - 1),
       "poll countdown still drains without sampling");
-    check(
-      !s.record_alloc(1),
-      "re-enable does not treat the poll as overshoot");
+    check(!s.record_alloc(1), "re-enable does not treat the poll as overshoot");
     check(
       s.debug_bytes_until_sample() > 0,
       "re-enable redraws Exp(rate) instead of using the parked countdown");

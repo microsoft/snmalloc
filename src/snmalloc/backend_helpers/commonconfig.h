@@ -154,9 +154,10 @@ namespace snmalloc
 
     static size_t array_class(size_t slab_object_count)
     {
-      const size_t pages = bits::align_up(
-                             bits::max<size_t>(slab_object_count, 1) * sizeof(T),
-                             DefaultPal::page_size) /
+      const size_t pages =
+        bits::align_up(
+          bits::max<size_t>(slab_object_count, 1) * sizeof(T),
+          DefaultPal::page_size) /
         DefaultPal::page_size;
       return bits::next_pow2_bits(pages);
     }

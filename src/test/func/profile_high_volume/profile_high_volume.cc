@@ -12,8 +12,8 @@
 #include <snmalloc/snmalloc.h>
 #include <test/setup.h>
 #include <vector>
-#if defined(SNMALLOC_PROFILE) && !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE) && \
-  !defined(_WIN32)
+#if defined(SNMALLOC_PROFILE) && \
+  !defined(SNMALLOC_PROFILE_SECONDARY_STORAGE) && !defined(_WIN32)
 #  define TEST_SLAB_REUSE
 #  include <sys/resource.h>
 
