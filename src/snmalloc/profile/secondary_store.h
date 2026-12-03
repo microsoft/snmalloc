@@ -338,8 +338,9 @@ namespace snmalloc::profile
         return nullptr;
       }
 
+      // `requested_size` was set when the sample was prepared; `size` here
+      // may already include alignment padding.
       sample->alloc_addr = start_of(block);
-      sample->requested_size.store(size, std::memory_order_relaxed);
       sample->allocated_size.store(usable, std::memory_order_relaxed);
       pending_secondary_sample.node = nullptr;
       SamplerGlobals::list().push(sample);
