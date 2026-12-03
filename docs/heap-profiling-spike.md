@@ -36,8 +36,10 @@ active interval. Its live-space estimate is
 `requested_size + 1` because its sampler debits one extra byte per
 allocation; snmalloc's does not.
 Stack capture skips the sampler's own frame. In symbolicated pprof output,
-leading `snmalloc::`, `snmalloc_rs::`, `snmalloc_sys::`, and `sn_rust_`
-frames are then removed so the leaf is the application's allocation site.
+leading allocator frames (`snmalloc::`, `snmalloc_rs::`, `snmalloc_sys::`,
+`sn_rust_`, and their mangled forms) are removed so the leaf is the
+application's allocation site. Every profile also sets `drop_frames` to the
+same set, so `go tool pprof` hides them when it symbolizes the profile itself.
 
 ## Alloc: trim the freelist at refill
 
@@ -100,9 +102,13 @@ Sample nodes still use the existing process-global `SampledList` and
 timestamp, and stack.
 
 `SecondaryAllocatorChain` dispatches `deallocate` and `alloc_size` by exact
-ownership. GWP-ASan is first when both are enabled. Secondary allocations
-always take realloc's allocate-copy-free path, even when the requested size
-would otherwise remain in the same sizeclass. `calloc` still zeroes through
+ownership. GWP-ASan is first when both are enabled. When GWP-ASan takes an
+allocation that the profiler had picked, the pending sample is dropped, so
+the profile under-counts by GWP-ASan's own (very low) sampling rate. Stacks
+captured in the secondary path start inside snmalloc; pprof output names
+those frames in `drop_frames`, and the Rust `CallSite` view skips them.
+Secondary allocations always take realloc's allocate-copy-free path, even
+when the requested size would otherwise remain in the same sizeclass. `calloc` still zeroes through
 the normal continuation after the secondary allocation succeeds.
 
 The secondary-only cell retains the current per-allocation countdown but
@@ -110,51 +116,18 @@ prepares its decision before allocation, allowing a fired small fast-path
 request to be routed to secondary storage without recording a main-heap
 allocation first.
 
-## Local comparison
+## Status
 
-Measured on an arm64 Mac16,8 with 24 GiB RAM, macOS 25.5, and AppleClang 21.
-These are machine-local results, not pinned-Linux numbers. Release Criterion
-runs used a fresh process per cell, a 512 KiB active sampling interval, and 50
-measurements. Times below are the center estimate for a batch of 64
-allocations and frees.
+All five builds (profiling off, profiling, refill, secondary, and both) pass
+the CMake test suite. The profile tests also pass under ThreadSanitizer in
+the profiling and combined builds, and CI runs them under TSan and ASan.
 
-| Design | 32 B hold | 4 KiB hold | mixed hold | 32 B immediate free |
-| --- | ---: | ---: | ---: | ---: |
-| profiling compiled out | 0.800 us | 1.600 us | 1.538 us | 0.812 us |
-| current countdown + main slots | 0.854 us | 1.613 us | 1.514 us | 0.814 us |
-| refill + main slots | 0.834 us | 1.670 us | 1.527 us | 0.832 us |
-| countdown + secondary | 0.828 us | 1.703 us | 1.490 us | 0.808 us |
-| refill + secondary | 0.840 us | 1.658 us | 1.467 us | 0.828 us |
+The secondary allocator gives each live sample its own page-rounded OS
+mapping. Lookups are a binary search over an address-sorted index, and a
+pointer outside the live address range is rejected without taking the lock.
+Up to 16 freed mappings (1 MiB) are kept for reuse; the rest are unmapped.
 
-Against the current profiler, the combined design was 1.7% faster for 32 B
-hold, 2.8% slower for 4 KiB hold, 3.2% faster for mixed hold, and 1.8% slower
-for immediate free. This run therefore shows throughput parity within about
-3%, not a broad speedup.
-
-The disassembly result is stronger: after outlining `small_refill`, the
-combined 32 B list-pop allocation path is instruction-for-instruction the
-same as profiling compiled out. The current profiler adds a TLS countdown
-load, subtract, store, and branch after every list pop. On owned free, the
-combined design removes the current profile-slot lookup; tracking prefix
-length adds one counter increment before the normal slab counter decrement.
-Secondary ownership lookup remains only on the unowned-pointer path.
-
-At an intentionally extreme sampling rate of one byte, holding 2,048 sampled
-32/64 B allocations raised peak RSS from 8.3 MB for current main-heap slots to
-41.6 MB for the secondary design. The experimental allocator keeps one
-page-rounded mapping per concurrently live sampled block and retains mappings
-for reuse, so memory is its clear current weakness.
-
-All four cells pass sample/drain tests. The combined cell passes mixed-class
-accuracy, realloc copy-out, chain dispatch, the five-second eight-thread
-stress test, and the same stress test under ASan. TSan reports races in the
-shared `NodePool`/snapshot machinery in both the current and combined
-profilers; that pre-existing issue is not resolved by this spike.
-
-## Verdict
-
-The two suggestions work together and remove profiling work from the hottest
-allocation and owned-free paths. The local throughput result is neutral, not
-a measurable overall win. I would keep the refill design, but I would not
-replace the current profiler with this secondary allocator yet: it needs
-denser arena storage, and the shared profiler races need a separate fix.
+Throughput, tail latency, and memory are measured with
+`snmalloc-rs/benches/profile_bench.rs` and `profile_latency.rs`, one variant
+per process. Results will be added here once they are re-run on the fixed
+build.
