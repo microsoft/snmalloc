@@ -38,8 +38,10 @@ allocation; snmalloc's does not.
 Stack capture skips the sampler's own frame. In symbolicated pprof output,
 leading allocator frames (`snmalloc::`, `snmalloc_rs::`, `snmalloc_sys::`,
 `sn_rust_`, and their mangled forms) are removed so the leaf is the
-application's allocation site. Every profile also sets `drop_frames` to the
-same set, so `go tool pprof` hides them when it symbolizes the profile itself.
+application's allocation site. Inlined functions get one pprof line each,
+and allocator functions inlined into application code are dropped too. Every
+profile also sets `drop_frames` to the same set, so `go tool pprof` hides
+them when it symbolizes the profile itself.
 
 ## Alloc: trim the freelist at refill
 
@@ -108,8 +110,9 @@ the profile under-counts by GWP-ASan's own (very low) sampling rate. Stacks
 captured in the secondary path start inside snmalloc; pprof output names
 those frames in `drop_frames`, and the Rust `CallSite` view skips them.
 Secondary allocations always take realloc's allocate-copy-free path, even
-when the requested size would otherwise remain in the same sizeclass. `calloc` still zeroes through
-the normal continuation after the secondary allocation succeeds.
+when the requested size would otherwise remain in the same sizeclass.
+`calloc` still zeroes through the normal continuation after the secondary
+allocation succeeds.
 
 The secondary-only build retains the current per-allocation countdown but
 prepares its decision before allocation, allowing a fired small fast-path

@@ -142,20 +142,21 @@ namespace
 
     // Simulate the source-thread hook.
     SampledAlloc* first = clear_profile_slot(&slot);
-    check(first == node, "first clear (H1) wins and returns the node");
+    check(first == node, "first clear (local free) wins and returns the node");
     check(
       slot.load(std::memory_order_relaxed) == nullptr,
-      "slot is null after H1 clear");
+      "slot is null after local-free clear");
 
     // Simulate the destination-thread hook for the same forwarded pointer.
     SampledAlloc* second = clear_profile_slot(&slot);
     check(
-      second == nullptr, "second clear (H2) is a no-op -- no double release");
+      second == nullptr,
+      "second clear (remote free) is a no-op -- no double release");
 
     const size_t live_post = SamplerGlobals::list().debug_count();
     check(
       live_pre - live_post == 1,
-      "live count decreased by exactly one across H1+H2");
+      "live count decreased by exactly one across two clears");
 
     drain_global_sampled_list();
   }
@@ -304,7 +305,8 @@ namespace
     record_dealloc<snmalloc::Config>(&sentinel);
     record_dealloc<snmalloc::Config>(nullptr);
 
-    check(true, "record_dealloc<default Config> is a no-op at H2 path");
+    check(
+      true, "record_dealloc<default Config> is a no-op at remote-free path");
   }
 } // namespace
 

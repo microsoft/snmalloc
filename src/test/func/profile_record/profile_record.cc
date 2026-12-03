@@ -306,9 +306,9 @@ namespace
 
   // =========================================================================
   // Test 6: end-to-end -- libc::malloc / libc::free goes through
-  //         Allocator::dealloc and hits the H1 hook.  We just need it not
-  //         to crash; the hook is a no-op for the default config either
-  //         way (NoClientMetaDataProvider).
+  //         Allocator::dealloc and hits the local-free hook.  We just need it
+  //         not to crash; the hook is a no-op for the default config either way
+  //         (NoClientMetaDataProvider).
   // =========================================================================
   void test_e2e_dealloc_does_not_crash()
   {
@@ -333,7 +333,7 @@ namespace
     check(true, "round-trip of 1024 allocs/frees completed without crashing");
 
     // Allocate and free in interleaved sizes that span small + medium
-    // sizeclasses.  This stresses the H1 hook over a wider range of
+    // sizeclasses.  This stresses the local-free hook over a wider range of
     // PagemapEntry shapes.
     for (size_t sz :
          {size_t{16},

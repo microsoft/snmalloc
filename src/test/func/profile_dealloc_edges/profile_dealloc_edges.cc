@@ -133,23 +133,26 @@ namespace
 
     // Main-path hook (waist of Allocator::dealloc).
     SampledAlloc* first = clear_profile_slot(&slot);
-    check(first == node, "first clear (H1) wins and returns the node");
+    check(first == node, "first clear (local free) wins and returns the node");
 
     // SecondaryAllocator-branch hook -- on a real run this only fires
     // for pointers whose pagemap entry reports !is_owned(), but the
     // CAS contract must hold for any caller.
     SampledAlloc* second = clear_profile_slot(&slot);
     check(
-      second == nullptr, "second clear (H3) is a no-op -- no double release");
+      second == nullptr,
+      "second clear (unowned free) is a no-op -- no double release");
 
     // Recursive lazy-init arm of dealloc_remote_slow.
     SampledAlloc* third = clear_profile_slot(&slot);
-    check(third == nullptr, "third clear (H4) is a no-op -- no double release");
+    check(
+      third == nullptr,
+      "third clear (lazy-init free) is a no-op -- no double release");
 
     const size_t live_post = SamplerGlobals::list().debug_count();
     check(
       live_pre - live_post == 1,
-      "live count decreased by exactly one across H1+H3+H4");
+      "live count decreased by exactly one across three clears");
 
     drain_global_sampled_list();
   }
@@ -171,15 +174,15 @@ namespace
     if (node == nullptr)
       return;
 
-    SampledAlloc* h1 = clear_profile_slot(&slot);
-    SampledAlloc* h2 = clear_profile_slot(&slot);
-    SampledAlloc* h3 = clear_profile_slot(&slot);
-    SampledAlloc* h4 = clear_profile_slot(&slot);
+    SampledAlloc* local = clear_profile_slot(&slot);
+    SampledAlloc* remote = clear_profile_slot(&slot);
+    SampledAlloc* unowned = clear_profile_slot(&slot);
+    SampledAlloc* lazy = clear_profile_slot(&slot);
 
-    check(h1 == node, "H1 wins");
-    check(h2 == nullptr, "H2 no-op");
-    check(h3 == nullptr, "H3 no-op");
-    check(h4 == nullptr, "H4 no-op");
+    check(local == node, "local free wins");
+    check(remote == nullptr, "remote free no-op");
+    check(unowned == nullptr, "unowned free no-op");
+    check(lazy == nullptr, "lazy-init free no-op");
 
     drain_global_sampled_list();
   }
@@ -300,10 +303,11 @@ int main(int argc, char** argv)
   std::cout << "[profile_dealloc_edges]\n";
 
 #ifdef SNMALLOC_PROFILE
-  std::cout << "  (SNMALLOC_PROFILE is defined: H3+H4 hooks compiled in)\n";
+  std::cout << "  (SNMALLOC_PROFILE is defined: edge-case hooks compiled in)\n";
 #else
-  std::cout << "  (SNMALLOC_PROFILE is undefined: H3+H4 hooks are compile-time "
-               "no-ops)\n";
+  std::cout
+    << "  (SNMALLOC_PROFILE is undefined: edge-case hooks are compile-time "
+       "no-ops)\n";
 #endif
 
   test_triple_clear_idempotence();

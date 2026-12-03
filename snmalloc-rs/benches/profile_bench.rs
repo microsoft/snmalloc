@@ -46,17 +46,17 @@ fn mixed_sizes() -> Vec<usize> {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Variant {
-    ProfileOff,
-    ProfileOnInactive,
-    ProfileOnActive,
+    Disabled,
+    Inactive,
+    Active,
 }
 
 impl Variant {
     fn label(self) -> &'static str {
         match self {
-            Variant::ProfileOff => "runtime-disabled",
-            Variant::ProfileOnInactive => "profile-on-inactive",
-            Variant::ProfileOnActive => "profile-on-active",
+            Variant::Disabled => "runtime-disabled",
+            Variant::Inactive => "profile-on-inactive",
+            Variant::Active => "profile-on-active",
         }
     }
 }
@@ -64,13 +64,13 @@ impl Variant {
 fn apply_variant(v: Variant) {
     let a = SnMalloc::new();
     match v {
-        Variant::ProfileOff => {
+        Variant::Disabled => {
             a.set_sampling_rate(0);
         }
-        Variant::ProfileOnInactive => {
+        Variant::Inactive => {
             a.set_sampling_rate(1usize << 40);
         }
-        Variant::ProfileOnActive => {
+        Variant::Active => {
             a.set_sampling_rate(524_288);
         }
     }
@@ -81,13 +81,13 @@ fn apply_variant(v: Variant) {
 /// variant inherit the previous variant's countdown.
 fn variants() -> Vec<Variant> {
     if !cfg!(feature = "profiling") {
-        return vec![Variant::ProfileOff];
+        return vec![Variant::Disabled];
     }
 
     match std::env::var("SNMALLOC_PROFILE_BENCH_VARIANT").as_deref() {
-        Ok("disabled") => vec![Variant::ProfileOff],
-        Ok("inactive") => vec![Variant::ProfileOnInactive],
-        Ok("active") => vec![Variant::ProfileOnActive],
+        Ok("disabled") => vec![Variant::Disabled],
+        Ok("inactive") => vec![Variant::Inactive],
+        Ok("active") => vec![Variant::Active],
         Ok(other) => panic!(
             "unknown SNMALLOC_PROFILE_BENCH_VARIANT={other}; \
              expected disabled, inactive, or active"
@@ -203,7 +203,7 @@ fn print_report() {
     eprintln!("Compiled design: {}", design_label());
     let freed_samples: u64 = HeapProfile::lifetime_histogram().iter().sum();
     eprintln!("Sampled allocations freed during run: {freed_samples}");
-    if variants() == [Variant::ProfileOnActive] {
+    if variants() == [Variant::Active] {
         assert!(freed_samples > 0, "the active variant took no samples");
     }
     eprintln!("Detailed numbers (mean ns / element, with confidence intervals)");

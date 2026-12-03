@@ -409,9 +409,9 @@ impl SnMalloc {
         unsafe { ffi::snmalloc_get_sample_interval() }
     }
 
-    /// Set the chunk decay window, in milliseconds. Zero is a valid
-    /// value. The allocator does not read it yet; the value is only
-    /// stored.
+    /// Set the chunk decay window, in milliseconds. Free chunks that stay
+    /// unused this long are decommitted (returned to the OS). Zero
+    /// decommits them as soon as they are freed. The default is 50.
     #[inline]
     pub fn set_decay_rate(milliseconds: u32) {
         unsafe { ffi::snmalloc_set_decay_rate(milliseconds) }

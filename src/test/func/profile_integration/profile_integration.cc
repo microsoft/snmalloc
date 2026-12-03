@@ -8,15 +8,15 @@
 // no leak above documented tolerance.
 //
 // This is the largest stress test in the profile suite and is the
-// canonical regression net for the H1 -> H4 hook surface.  Every dealloc
+// canonical regression net for the dealloc hooks.  Every dealloc
 // hook is exercised:
 //
-//   H1: every same-thread free (the waist of Allocator::dealloc).
-//   H2: every cross-thread free that takes the fast splice path.
-//   H3: any free for a pointer whose pagemap entry reports !is_owned()
-//       -- not directly forced here but the hook compiles in and is
-//       defensively idempotent.
-//   H4: any cross-thread free routed via dealloc_remote_slow's
+//   local free: every same-thread free (the waist of Allocator::dealloc).
+//   remote free: every cross-thread free that takes the fast splice path.
+//   unowned free: any free for a pointer whose pagemap entry reports
+//       !is_owned() -- not directly forced here but the hook compiles in
+//       and is defensively idempotent.
+//   lazy-init free: any cross-thread free routed via dealloc_remote_slow's
 //       lazy-init arm -- triggered organically by freshly-spawned
 //       threads whose first action is a cross-thread free.
 //
@@ -112,12 +112,12 @@ namespace
   // (16B, 64B, 256B, 1024B).  For each allocation we coin-flip:
   //
   //   * 50% chance: free immediately on the producer thread -- exercises
-  //     the same-thread H1 path.
+  //     the same-thread local-free path.
   //
   //   * 50% chance: push onto a per-consumer queue.  A dedicated freer
   //     thread later dequeues and frees the pointer -- exercising the
-  //     cross-thread H1+H2 path, and (for the very first free seen by a
-  //     freshly-spawned freer) the H4 lazy-init arm of
+  //     cross-thread local and remote free paths, and (for the very first free
+  //     seen by a freshly-spawned freer) the lazy-init arm of
   //     dealloc_remote_slow.
   //
   // After every producer finishes and every freer has drained its
@@ -206,7 +206,7 @@ namespace
         std::uniform_int_distribution<uint32_t> coin(0, 1);
 
         // Allocations the *producer* itself will free at the end (the
-        // same-thread H1 path).  We delay these to the end so they are
+        // same-thread local-free path).  We delay these to the end so they are
         // counted in the pre-free snapshot.
         std::vector<void*> same_thread;
         same_thread.reserve(PER_THREAD);
@@ -237,18 +237,18 @@ namespace
         while (!release_barrier.load(std::memory_order_acquire))
           std::this_thread::yield();
 
-        // Same-thread frees: H1.
+        // Same-thread frees: the local-free hook.
         for (auto* p : same_thread)
           snmalloc::libc::free(p);
 
         // Cross-thread frees: drain the queue belonging to *this* thread
-        // (which was filled by producer `(t - 1 + N) % N`).  H1 fires on
-        // the source side too (the lock held a moment ago is unrelated;
-        // the actual `libc::free` below is the H1 site).  H2 will
-        // immediately fire on the destination side when the remote
-        // message is dequeued by the owning allocator's next visit to
-        // `handle_dealloc_remote`.  H4 fires for the very first free
-        // this thread performs if its local allocator was not yet
+        // (which was filled by producer `(t - 1 + N) % N`).  The local-free
+        // hook fires on the source side too (the lock held a moment ago is
+        // unrelated; the actual `libc::free` below is the local free site). The
+        // remote-free hook will immediately fire on the destination side when
+        // the remote message is dequeued by the owning allocator's next visit
+        // to `handle_dealloc_remote`.  The lazy-init hook fires for the very
+        // first free this thread performs if its local allocator was not yet
         // initialised -- e.g. when t == 0 finishes allocating early.
         std::vector<void*> drained;
         {
@@ -306,9 +306,10 @@ namespace
 
     // Verify how many pre-free seqs leaked.  `profile_e2e.cc` documents
     // a narrow thread-teardown straggler at <= 0.1% (~1 in 1250) under
-    // heavy concurrent stress.  The H4 hook installs `record_dealloc` on
-    // the lazy-init recursion arm; if the straggler was a slow-path
-    // issue, the leak count here should be at or below that tolerance.
+    // heavy concurrent stress.  The lazy-init free hook installs
+    // `record_dealloc` on the lazy-init recursion arm; if the straggler was a
+    // slow-path issue, the leak count here should be at or below that
+    // tolerance.
     size_t leaked = 0;
     SamplerGlobals::list().snapshot([&](SampledAlloc* n) {
       for (uint64_t s : pre_free_seqs)
@@ -340,8 +341,8 @@ namespace
 
   // =========================================================================
   // Test 2: producer/consumer asymmetric -- one large producer, many
-  // small consumers.  This stresses the destination-side H2 path on
-  // multiple owning allocators and the H4 lazy-init arm on the
+  // small consumers.  This stresses the destination-side remote-free path on
+  // multiple owning allocators and the lazy-init arm on the
   // freshly-spawned consumer threads.
   // =========================================================================
   void test_one_producer_many_consumers()
@@ -376,7 +377,7 @@ namespace
     });
 
     // Consumers spawn fresh; their first action is a cross-thread free
-    // -- the canonical H4 trigger.
+    // -- the canonical lazy-init trigger.
     std::vector<std::thread> consumers;
     consumers.reserve(N_CONSUMERS);
     for (size_t c = 0; c < N_CONSUMERS; ++c)
