@@ -3,9 +3,6 @@
 #include "../ds/ds.h"
 #include "../ds/pool.h"
 #include "../profile/hooks.h"
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-#  include "../profile/refill_sampler.h"
-#endif
 #include "alloc_stats.h"
 #include "check_init.h"
 #include "freelist.h"
@@ -752,25 +749,19 @@ namespace snmalloc
               {
                 // Cannot allocate something that is more that half the size of
                 // the address space
+                profile::cancel_sample<Config>();
                 return Conts::failure(size);
               }
 
-          // Check if secondary allocator wants to offer the memory
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-              (void)profile::refill_sampler.template prepare_large_sample<
-                profile::samples_in_secondary_v<Config>>(
-                size, round_size(size));
-#endif
+              // Check if secondary allocator wants to offer the memory
+              profile::prepare_large_sample<Config>(size);
               void* result = Config::SecondaryAllocator::allocate(
                 [size]() -> stl::Pair<size_t, size_t> {
                   return {size, natural_alignment(size)};
                 });
               if (result != nullptr)
               {
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-                profile::cancel_prepared_alloc(
-                  profile::refill_sampler.take_main_sample());
-#endif
+                profile::cancel_sample<Config>();
                 return Conts::success(result, size, true);
               }
 
@@ -804,20 +795,11 @@ namespace snmalloc
                 // `success`.
                 auto p = capptr_reveal(
                   capptr_chunk_is_alloc(capptr_to_user_address_control(chunk)));
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-                profile::finalize_prepared_alloc<Config>(
-                  p,
-                  size,
-                  round_size(size),
-                  profile::refill_sampler.take_main_sample());
-#endif
+                profile::finalize_sample<Config>(p, size, round_size(size));
                 return Conts::success(p, size);
               }
 
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-              profile::cancel_prepared_alloc(
-                profile::refill_sampler.take_main_sample());
-#endif
+              profile::cancel_sample<Config>();
               return Conts::failure(size);
             },
             [](Allocator* a, size_t size) SNMALLOC_FAST_PATH_LAMBDA {
@@ -830,27 +812,13 @@ namespace snmalloc
     }
 
     template<typename Conts, typename CheckInit>
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-    SNMALLOC_SLOW_PATH
-#else
-    SNMALLOC_FAST_PATH
-#endif
-      void*
-      small_refill(
-        smallsizeclass_t sizeclass,
-        freelist::Iter<>& fast_free_list,
-        size_t size) noexcept(noexcept(Conts::failure(0)))
+    SNMALLOC_FAST_PATH void* small_refill(
+      smallsizeclass_t sizeclass,
+      freelist::Iter<>& fast_free_list,
+      size_t size) noexcept(noexcept(Conts::failure(0)))
     {
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-      // A sample bound for the secondary allocator is consumed by the
-      // `allocate` call below, so only a main-heap sample is carried on.
-      profile::SampledAlloc* prepared_sample =
-        profile::refill_sampler.template prepare_small_sample<
-          profile::samples_in_secondary_v<Config>>(
-          sizeclass, sizeclass_to_size(sizeclass), size);
-      if constexpr (profile::samples_in_secondary_v<Config>)
-        prepared_sample = nullptr;
-#endif
+      profile::prepare_refill_sample<Config>(
+        sizeclass, sizeclass_to_size(sizeclass), size);
       void* result = Config::SecondaryAllocator::allocate(
         [size]() -> stl::Pair<size_t, size_t> {
           return {size, natural_alignment(size)};
@@ -858,10 +826,7 @@ namespace snmalloc
 
       if (result != nullptr)
       {
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-        profile::cancel_prepared_alloc(
-          profile::refill_sampler.take_main_sample());
-#endif
+        profile::cancel_sample<Config>();
         result = Conts::success(result, size, true);
 
         // We need to check for initialisation here in the case where
@@ -886,14 +851,7 @@ namespace snmalloc
           {
             if (entropy.next_bit() == 0)
               return small_refill_slow<Conts, CheckInit>(
-                sizeclass,
-                fast_free_list,
-                size
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-                ,
-                prepared_sample
-#endif
-              );
+                sizeclass, fast_free_list, size);
           }
         }
 
@@ -908,10 +866,7 @@ namespace snmalloc
           [this](freelist::QueuePtr p) SNMALLOC_FAST_PATH_LAMBDA {
             return capptr_domesticate<Config>(backend_state_ptr(), p);
           };
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-        size_t limit = profile::refill_sampler.transfer_limit(
-          sizeclass, sizeclass_to_size(sizeclass));
-        const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
+        const size_t rsize = sizeclass_to_size(sizeclass);
         uint16_t transferred = 0;
         auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
           domesticate,
@@ -919,14 +874,9 @@ namespace snmalloc
           fast_free_list,
           entropy,
           sizeclass,
-          profile::refill_transfer_count(limit, sample_count),
+          profile::refill_transfer_limit<Config>(sizeclass, rsize),
           transferred);
-        profile::refill_sampler.debit(
-          sizeclass, sizeclass_to_size(sizeclass), transferred - sample_count);
-#else
-        auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
-          domesticate, meta, fast_free_list, entropy, sizeclass);
-#endif
+        profile::refill_debit<Config>(sizeclass, rsize, transferred);
 
         if (still_active)
         {
@@ -940,47 +890,21 @@ namespace snmalloc
 
         alloc_stats.on_small_refill(sizeclass);
         auto r = finish_alloc<Conts>(p, size);
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-        profile::finalize_prepared_alloc<Config>(
-          r,
-          size,
-          sizeclass_to_size(sizeclass),
-          profile::refill_sampler.take_main_sample());
-#endif
+        profile::finalize_sample<Config>(r, size, rsize);
         return ticker.check_tick(r);
       }
       return small_refill_slow<Conts, CheckInit>(
-        sizeclass,
-        fast_free_list,
-        size
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-        ,
-        prepared_sample
-#endif
-      );
+        sizeclass, fast_free_list, size);
     }
 
     template<typename Conts, typename CheckInit>
     SNMALLOC_SLOW_PATH void* small_refill_slow(
       smallsizeclass_t sizeclass,
       freelist::Iter<>& fast_free_list,
-      size_t size
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-      ,
-      profile::SampledAlloc* prepared_sample
-#endif
-      ) noexcept(noexcept(Conts::failure(0)))
+      size_t size) noexcept(noexcept(Conts::failure(0)))
     {
       return CheckInit::check_init(
-        [this,
-         size,
-         sizeclass,
-         &fast_free_list
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-         ,
-         prepared_sample
-#endif
-      ]() SNMALLOC_FAST_PATH_LAMBDA {
+        [this, size, sizeclass, &fast_free_list]() SNMALLOC_FAST_PATH_LAMBDA {
           size_t rsize = sizeclass_to_size(sizeclass);
 
           // No existing free list get a new slab.
@@ -1000,10 +924,7 @@ namespace snmalloc
 
           if (slab == nullptr)
           {
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-            profile::cancel_prepared_alloc(
-              profile::refill_sampler.take_main_sample());
-#endif
+            profile::cancel_sample<Config>();
             return Conts::failure(sizeclass_to_size(sizeclass));
           }
 
@@ -1018,10 +939,6 @@ namespace snmalloc
             [this](freelist::QueuePtr p) SNMALLOC_FAST_PATH_LAMBDA {
               return capptr_domesticate<Config>(backend_state_ptr(), p);
             };
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-          size_t limit =
-            profile::refill_sampler.transfer_limit(sizeclass, rsize);
-          const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
           uint16_t transferred = 0;
           auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
             domesticate,
@@ -1029,14 +946,9 @@ namespace snmalloc
             fast_free_list,
             entropy,
             sizeclass,
-            profile::refill_transfer_count(limit, sample_count),
+            profile::refill_transfer_limit<Config>(sizeclass, rsize),
             transferred);
-          profile::refill_sampler.debit(
-            sizeclass, rsize, transferred - sample_count);
-#else
-          auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
-            domesticate, meta, fast_free_list, entropy, sizeclass);
-#endif
+          profile::refill_debit<Config>(sizeclass, rsize, transferred);
 
           if (still_active)
           {
@@ -1050,10 +962,7 @@ namespace snmalloc
 
           alloc_stats.on_small_refill(sizeclass);
           auto r = finish_alloc<Conts>(p, size);
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-          profile::finalize_prepared_alloc<Config>(
-            r, size, rsize, profile::refill_sampler.take_main_sample());
-#endif
+          profile::finalize_sample<Config>(r, size, rsize);
           return ticker.check_tick(r);
         },
         [](Allocator* a, size_t size) SNMALLOC_FAST_PATH_LAMBDA {

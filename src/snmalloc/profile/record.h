@@ -28,6 +28,9 @@
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
 #  include "secondary_store.h"
 #endif
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
+#  include "refill_sampler.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -503,32 +506,26 @@ namespace snmalloc::profile
   // secondary allocator holds the samples records them there, so its hooks
   // do nothing here.
   template<typename Config>
+  using SampleHolderOf = sample_holder_t<typename Config::SecondaryAllocator>;
+
+  template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
   prepare_alloc(size_t requested, size_t allocated) noexcept
   {
-#  if defined(SNMALLOC_PROFILE_SECONDARY_STORAGE) && \
-    !defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
-    if constexpr (samples_in_secondary_v<Config>)
-    {
-      prepare_current_countdown_sample(requested, allocated);
-      return;
-    }
-#  endif
-    UNUSED(requested, allocated);
+    if constexpr (samples_in_secondary_v<Config> && !refill_sampling)
+      SampleHolderOf<Config>::prepare_sample(requested, allocated);
+    else
+      UNUSED(requested, allocated);
   }
 
   template<typename Config>
   SNMALLOC_FAST_PATH_INLINE void
   on_alloc(void* p, size_t requested, size_t allocated) noexcept
   {
-#  if defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
-    UNUSED(p, requested, allocated);
-#  else
-    if constexpr (samples_in_secondary_v<Config>)
+    if constexpr (samples_in_secondary_v<Config> || refill_sampling)
       UNUSED(p, requested, allocated);
     else
       record_alloc<Config>(p, requested, allocated);
-#  endif
   }
 
   template<typename Config>
@@ -554,6 +551,63 @@ namespace snmalloc::profile
     {
       record_dealloc<Config>(p, entry);
     }
+  }
+
+  template<typename Config>
+  void cancel_sample() noexcept
+  {
+#  ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
+    cancel_prepared_alloc(refill_sampler.take_main_sample());
+#  endif
+    if constexpr (samples_in_secondary_v<Config>)
+      SampleHolderOf<Config>::cancel_pending();
+  }
+#endif
+
+#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
+  template<typename Config>
+  void prepare_refill_sample(
+    smallsizeclass_t sizeclass, size_t object_size, size_t requested) noexcept
+  {
+    (void)refill_sampler
+      .template prepare_small_sample<samples_in_secondary_v<Config>>(
+        sizeclass, object_size, requested);
+  }
+
+  template<typename Config>
+  void prepare_large_sample(size_t requested) noexcept
+  {
+    (void)refill_sampler
+      .template prepare_large_sample<samples_in_secondary_v<Config>>(
+        requested, round_size(requested));
+  }
+
+  template<typename Config>
+  uint16_t
+  refill_transfer_limit(smallsizeclass_t sizeclass, size_t object_size) noexcept
+  {
+    return refill_transfer_count(
+      refill_sampler.transfer_limit(sizeclass, object_size),
+      refill_sampler.has_main_sample() ? 1 : 0);
+  }
+
+  template<typename Config>
+  void refill_debit(
+    smallsizeclass_t sizeclass,
+    size_t object_size,
+    uint16_t transferred) noexcept
+  {
+    // The pending main-heap sample is one of the objects transferred; its
+    // weight is already accounted for.
+    const size_t sampled = refill_sampler.has_main_sample() ? 1 : 0;
+    refill_sampler.debit(sizeclass, object_size, transferred - sampled);
+  }
+
+  template<typename Config>
+  void finalize_sample(void* p, size_t requested, size_t allocated) noexcept
+  {
+    finalize_prepared_alloc<Config>(
+      p, requested, allocated, refill_sampler.take_main_sample());
   }
 #endif
 } // namespace snmalloc::profile

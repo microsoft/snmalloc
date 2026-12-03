@@ -299,6 +299,12 @@ namespace snmalloc::profile
 
     static void initialize() noexcept {}
 
+    /// Decide now whether the allocation about to be made is sampled.
+    static void prepare_sample(size_t requested, size_t allocated) noexcept
+    {
+      prepare_current_countdown_sample(requested, allocated);
+    }
+
     static void cancel_pending() noexcept
     {
       SampledAlloc* sample =

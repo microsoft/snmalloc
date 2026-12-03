@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ds/ds.h"
+#include "../profile/hooks.h"
 #include "freelist.h"
 #include "snmalloc/stl/new.h"
 
@@ -418,12 +419,7 @@ namespace snmalloc
      */
     SNMALLOC_NO_UNIQUE_ADDRESS freelist::Builder<
       mitigations(random_preserve),
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-      true
-#else
-      mitigations(random_preserve)
-#endif
-      >
+      mitigations(random_preserve) || profile::refill_sampling>
       free_queue;
 
     /**
@@ -671,16 +667,13 @@ namespace snmalloc
       return {p, !sleeping};
     }
 
-#ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
     /**
-     * Prefix-limited refill used by experimental refill sampling.
+     * Prefix-limited refill used by experimental refill sampling; otherwise
+     * the same as the overload above, and `transferred` is not set.
      *
      * `max_transfer` includes the object returned immediately and the objects
      * left on `fast_free_list`. `transferred` is therefore the exact debit to
      * the sampler. Surplus remains signed and reachable in `free_queue`.
-     *
-     * `free_queue` tracks length in this config, so `count()` is available
-     * even when the stats tiers are off.
      */
     template<typename Domesticator>
     static SNMALLOC_FAST_PATH stl::Pair<freelist::HeadPtr, bool>
@@ -693,24 +686,32 @@ namespace snmalloc
       uint16_t max_transfer,
       uint16_t& transferred)
     {
-      auto& key = freelist::Object::key_root;
-      stl::remove_reference_t<decltype(fast_free_list)> tmp_fl;
-      const uint16_t before = meta->free_queue.count();
-      auto remaining = meta->free_queue.close_prefix(
-        tmp_fl, key, meta->as_key_tweak(), max_transfer, domesticate);
-      transferred = before - remaining;
-      auto p = tmp_fl.take(key, domesticate);
-      fast_free_list = tmp_fl;
-
-      if constexpr (mitigations(random_preserve))
-        entropy.refresh_bits();
+      if constexpr (!profile::refill_sampling)
+      {
+        UNUSED(max_transfer, transferred);
+        return alloc_free_list(
+          domesticate, meta, fast_free_list, entropy, sizeclass);
+      }
       else
-        UNUSED(entropy);
+      {
+        auto& key = freelist::Object::key_root;
+        stl::remove_reference_t<decltype(fast_free_list)> tmp_fl;
+        const uint16_t before = meta->free_queue.count();
+        auto remaining = meta->free_queue.close_prefix(
+          tmp_fl, key, meta->as_key_tweak(), max_transfer, domesticate);
+        transferred = before - remaining;
+        auto p = tmp_fl.take(key, domesticate);
+        fast_free_list = tmp_fl;
 
-      auto sleeping = meta->set_sleeping(sizeclass, remaining);
-      return {p, !sleeping};
+        if constexpr (mitigations(random_preserve))
+          entropy.refresh_bits();
+        else
+          UNUSED(entropy);
+
+        auto sleeping = meta->set_sleeping(sizeclass, remaining);
+        return {p, !sleeping};
+      }
     }
-#endif
 
     // Returns a pointer to somewhere in the slab. May not be the
     // start of the slab.
@@ -745,7 +746,7 @@ namespace snmalloc
       CM,
       stl::void_t<decltype(CM::release(
         static_cast<typename CM::StorageType*>(nullptr), size_t{}))>>
-      : stl::true_type
+    : stl::true_type
     {};
 
   public:
