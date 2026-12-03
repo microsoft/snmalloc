@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "../ds_aal/flaglock.h"
 #include "../ds_core/defines.h"
 #include "node_pool.h"
 #include "sampled_alloc.h"
@@ -61,11 +62,10 @@ namespace snmalloc::profile
      */
     void push(SampledAlloc* node) noexcept
     {
-      lock_mutations();
+      FlagLock guard{mutation_lock_};
       SampledAlloc* old_head = head_.load(std::memory_order_relaxed);
       node->next.store(tag(old_head, false), std::memory_order_relaxed);
       head_.store(node, std::memory_order_release);
-      unlock_mutations();
     }
 
     /**
@@ -79,16 +79,12 @@ namespace snmalloc::profile
       if (node == nullptr)
         return false;
 
-      lock_mutations();
+      FlagLock guard{mutation_lock_};
       uintptr_t cur = node->next.load(std::memory_order_relaxed);
       if (is_tombstoned(cur))
-      {
-        unlock_mutations();
         return false;
-      }
       node->next.store(cur | kTombstoneBit, std::memory_order_release);
       unlink_locked(node, untag(cur));
-      unlock_mutations();
       return true;
     }
 
@@ -103,11 +99,13 @@ namespace snmalloc::profile
     {
       // Serialize reader registration with unlink. A reader either protects
       // an old node before it is removed, or starts from the post-unlink head.
-      lock_mutations();
-      snapshot_readers.fetch_add(1, std::memory_order_acq_rel);
       size_t live = 0;
-      SampledAlloc* cur = head_.load(std::memory_order_acquire);
-      unlock_mutations();
+      SampledAlloc* cur;
+      {
+        FlagLock guard{mutation_lock_};
+        snapshot_readers.fetch_add(1, std::memory_order_acq_rel);
+        cur = head_.load(std::memory_order_acquire);
+      }
       while (cur != nullptr)
       {
         uintptr_t n = cur->next.load(std::memory_order_acquire);
@@ -146,17 +144,6 @@ namespace snmalloc::profile
     }
 
   private:
-    void lock_mutations() const noexcept
-    {
-      while (mutation_lock_.test_and_set(std::memory_order_acquire))
-      {}
-    }
-
-    void unlock_mutations() const noexcept
-    {
-      mutation_lock_.clear(std::memory_order_release);
-    }
-
     void unlink_locked(SampledAlloc* node, SampledAlloc* succ) noexcept
     {
       SampledAlloc* h = head_.load(std::memory_order_relaxed);
@@ -181,6 +168,6 @@ namespace snmalloc::profile
     }
 
     alignas(kCacheLineSize) std::atomic<SampledAlloc*> head_{nullptr};
-    mutable std::atomic_flag mutation_lock_ = ATOMIC_FLAG_INIT;
+    mutable FlagWord mutation_lock_{};
   };
 } // namespace snmalloc::profile

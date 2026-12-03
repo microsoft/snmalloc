@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "../ds_aal/prevent_fork.h"
 #include "../ds_core/defines.h"
 #include "sampled_alloc.h"
 
@@ -54,6 +55,7 @@ namespace snmalloc::profile
     {
       singleton().store(this, std::memory_order_release);
     }
+
     NodePool(const NodePool&) = delete;
     NodePool& operator=(const NodePool&) = delete;
 
@@ -140,8 +142,7 @@ namespace snmalloc::profile
           return nullptr;
         }
         SampledAlloc* top = &nodes_[h.idx];
-        SampledAlloc* nxt =
-          top->pool_next.load(std::memory_order_relaxed);
+        SampledAlloc* nxt = top->pool_next.load(std::memory_order_relaxed);
         const uint32_t next_idx =
           (nxt == nullptr) ? kNullIdx : static_cast<uint32_t>(nxt - nodes_);
         if (head_.compare_exchange_weak(
@@ -219,9 +220,7 @@ namespace snmalloc::profile
 
     static constexpr Head unpack_head(uint64_t raw) noexcept
     {
-      return {
-        static_cast<uint32_t>(raw),
-        static_cast<uint32_t>(raw >> 32)};
+      return {static_cast<uint32_t>(raw), static_cast<uint32_t>(raw >> 32)};
     }
 
     static void* os_reserve(size_t bytes) noexcept
@@ -305,6 +304,10 @@ namespace snmalloc::profile
     {
       if (snapshot_readers.load(std::memory_order_acquire) != 0)
         return;
+      // Keep fork out while the try-lock is held, or a child would inherit
+      // it held and never reclaim.
+      PreventFork pf;
+      UNUSED(pf);
       if (reclaim_lock_.test_and_set(std::memory_order_acquire))
         return;
       SampledAlloc* batch = limbo_.exchange(nullptr, std::memory_order_acq_rel);
@@ -312,8 +315,7 @@ namespace snmalloc::profile
       {
         while (batch != nullptr)
         {
-          SampledAlloc* next =
-            batch->pool_next.load(std::memory_order_relaxed);
+          SampledAlloc* next = batch->pool_next.load(std::memory_order_relaxed);
           push_limbo(batch);
           batch = next;
         }
@@ -322,8 +324,7 @@ namespace snmalloc::profile
       }
       while (batch != nullptr)
       {
-        SampledAlloc* next =
-          batch->pool_next.load(std::memory_order_relaxed);
+        SampledAlloc* next = batch->pool_next.load(std::memory_order_relaxed);
         push_freelist(batch);
         batch = next;
       }
