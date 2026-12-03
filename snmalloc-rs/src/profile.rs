@@ -1070,17 +1070,23 @@ fn warn_callsite_unsymbolicated_once() {}
 /// providers); recognising both keeps the filter robust.
 #[cfg(feature = "symbolicate")]
 pub(crate) fn is_allocator_frame_name(name: &str) -> bool {
-    name.starts_with("snmalloc::")
+    if name.starts_with("snmalloc::")
         || name.starts_with("snmalloc_rs::")
         || name.starts_with("snmalloc_sys::")
-        || name.starts_with("_ZN8snmalloc")
-        || name.starts_with("sn_rust_")
-        || name.starts_with("__rust_alloc")
-        || name.starts_with("__rust_dealloc")
-        || name.starts_with("__rust_realloc")
-        || name.starts_with("__rg_alloc")
-        || name.starts_with("__rg_dealloc")
-        || name.starts_with("__rg_realloc")
+    {
+        return true;
+    }
+    // Mach-O adds one leading underscore to every symbol, so `sn_rust_alloc`
+    // resolves as `_sn_rust_alloc` and `_ZN8snmalloc...` as `__ZN8snmalloc...`.
+    let bare = name.trim_start_matches('_');
+    bare.starts_with("ZN8snmalloc")
+        || bare.starts_with("sn_rust_")
+        || bare.starts_with("rust_alloc")
+        || bare.starts_with("rust_dealloc")
+        || bare.starts_with("rust_realloc")
+        || bare.starts_with("rg_alloc")
+        || bare.starts_with("rg_dealloc")
+        || bare.starts_with("rg_realloc")
 }
 
 /// Walk a captured stack innermost-first and return the first
@@ -1563,6 +1569,25 @@ pub fn default_output_path() -> std::path::PathBuf {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[cfg(feature = "symbolicate")]
+    #[test]
+    fn allocator_frame_names_match_with_mach_o_underscore() {
+        for name in [
+            "sn_rust_alloc",
+            "_sn_rust_alloc",
+            "_ZN8snmalloc7profile5spike13RefillSampler",
+            "__ZN8snmalloc9Allocator",
+            "__rust_alloc",
+            "___rust_alloc",
+            "snmalloc_rs::SnMalloc::alloc",
+        ] {
+            assert!(is_allocator_frame_name(name), "{name}");
+        }
+        for name in ["main", "_main", "my_crate::snmalloc_user", "_ZN5other"] {
+            assert!(!is_allocator_frame_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn profiling_supported_matches_feature() {

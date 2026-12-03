@@ -108,6 +108,7 @@ struct DecodedProfile {
     default_sample_type: Option<i64>,
     period_type: Option<(i64, i64)>,
     period: Option<i64>,
+    drop_frames: Option<i64>,
 }
 
 fn decode_profile(buf: &[u8]) -> DecodedProfile {
@@ -153,6 +154,10 @@ fn decode_profile(buf: &[u8]) -> DecodedProfile {
                 }
             });
             out.period_type = Some(ids);
+        }
+        (7, WIRE_TYPE_VARINT) => {
+            let (v, _) = read_varint(payload);
+            out.drop_frames = Some(v as i64);
         }
         (12, WIRE_TYPE_VARINT) => {
             let (v, _) = read_varint(payload);
@@ -402,12 +407,18 @@ fn pprof_stack_starts_at_application_allocation_site() {
         "application allocation helper missing from pprof strings: {:?}",
         decoded.strings
     );
-    for name in &decoded.strings {
+    let drop_frames = decoded.drop_frames.expect("drop_frames is set") as usize;
+    assert!(decoded.strings[drop_frames].contains("snmalloc::"));
+    for (i, name) in decoded.strings.iter().enumerate() {
+        if i == drop_frames {
+            continue;
+        }
         assert!(
             !name.starts_with("snmalloc::")
                 && !name.starts_with("snmalloc_rs::")
                 && !name.starts_with("snmalloc_sys::")
-                && !name.starts_with("sn_rust_"),
+                && !name.trim_start_matches('_').starts_with("sn_rust_")
+                && !name.trim_start_matches('_').starts_with("ZN8snmalloc"),
             "allocator frame was not stripped from pprof stack: {name}"
         );
     }

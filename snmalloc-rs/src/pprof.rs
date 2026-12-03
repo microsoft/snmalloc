@@ -71,6 +71,15 @@ use std::io::Write;
 use crate::profile::{is_allocator_frame_name, ResolvedFrame};
 use crate::profile::{BtSample, HeapProfile, Weight};
 
+/// Frames `go tool pprof` hides when it symbolizes a profile: the
+/// allocator entry points and everything they call, as tcmalloc does with
+/// its own entry points. Mach-O symbols carry one extra leading `_`.
+const DROP_FRAMES: &str = "snmalloc::.*|snmalloc_rs::.*|snmalloc_sys::.*|\
+     _{0,2}ZN8snmalloc.*|_?sn_rust_.*|\
+     _{0,3}rust_(alloc|alloc_zeroed|dealloc|realloc).*|\
+     _{0,3}rg_(alloc|alloc_zeroed|dealloc|realloc).*|\
+     malloc|calloc|realloc|free|aligned_alloc|posix_memalign|memalign";
+
 const WIRE_TYPE_VARINT: u32 = 0;
 const WIRE_TYPE_LEN: u32 = 2;
 
@@ -244,6 +253,7 @@ pub(crate) fn write_pprof<W: Write>(
     let s_inuse_space = strings.intern("inuse_space");
     let s_bytes = strings.intern("bytes");
     let s_space = strings.intern("space");
+    let s_drop_frames = strings.intern(DROP_FRAMES);
 
     #[cfg(feature = "symbolicate")]
     let resolved = profile.symbolize();
@@ -363,6 +373,7 @@ pub(crate) fn write_pprof<W: Write>(
     for s in &strings.strings {
         write_bytes(&mut out, 6, s.as_bytes());
     }
+    write_int64(&mut out, 7, s_drop_frames as i64);
     {
         let mut period_type: Vec<u8> = Vec::new();
         write_int64(&mut period_type, 1, s_space as i64);
@@ -417,6 +428,15 @@ mod tests {
             varint(&mut buf, v);
             assert_eq!(buf.as_slice(), expected, "varint({}) mismatch", v);
         }
+    }
+
+    #[test]
+    fn profile_names_allocator_drop_frames() {
+        let mut buf: Vec<u8> = Vec::new();
+        write_pprof(&HeapProfile::default(), Weight::Allocated, &mut buf).unwrap();
+        assert!(buf
+            .windows(DROP_FRAMES.len())
+            .any(|w| w == DROP_FRAMES.as_bytes()));
     }
 
     #[test]
