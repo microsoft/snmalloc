@@ -49,7 +49,9 @@ jobs:
         run: |
           bazel build \
             //snmalloc-rs/snmalloc-sys:snmalloc_sys \
-            //snmalloc-rs/snmalloc-sys:snmalloc_sys_profiling
+            //snmalloc-rs/snmalloc-sys:snmalloc_sys_profiling \
+            //snmalloc-rs/snmalloc-sys:snmalloc_sys_profile_refill_secondary \
+            //snmalloc-rs:snmalloc_rs_profile_refill_secondary
 
       - name: "Bazel build :: C++ allocator shims"
         run: |
@@ -57,7 +59,8 @@ jobs:
             //:snmalloc \
             //:snmalloc-profile \
             //:snmalloc-rs \
-            //:snmalloc-rs-profile
+            //:snmalloc-rs-profile \
+            //:snmalloc-rs-profile-refill-secondary
 
       - name: "Bazel test :: snmalloc-rs integration tests"
         run: bazel test //snmalloc-rs:all

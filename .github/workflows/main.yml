@@ -101,6 +101,18 @@ jobs:
             extra-cmake-flags: >-
               -DSNMALLOC_PROFILE=ON
               -DSNMALLOC_PROFILE_REFILL_SAMPLING=ON
+          - os: "ubuntu-24.04"
+            variant: "Profile Secondary Storage"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_PROFILE=ON
+              -DSNMALLOC_PROFILE_SECONDARY_STORAGE=ON
+          - os: "ubuntu-24.04"
+            variant: "Profile Refill + Secondary"
+            build-type: Release
+            extra-cmake-flags: >-
+              -DSNMALLOC_PROFILE=ON
+              -DSNMALLOC_PROFILE_REFILL_SECONDARY=ON
           - os: "ubuntu-22.04"
             variant: "clang libstdc++ (Build only)"
             build-type: Release

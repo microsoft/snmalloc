@@ -131,6 +131,10 @@ jobs:
       run: cargo test ${{ matrix.release.flag }} --all --features profiling
     - name: Run tests (profile-refill-sampling)
       run: cargo test ${{ matrix.release.flag }} -p snmalloc-rs --features profile-refill-sampling
+    - name: Run tests (profile-secondary-storage)
+      run: cargo test ${{ matrix.release.flag }} -p snmalloc-rs --features profile-secondary-storage
+    - name: Run tests (profile-refill-secondary)
+      run: cargo test ${{ matrix.release.flag }} -p snmalloc-rs --features profile-refill-secondary
     - name: Build benches
       run: |
         cargo bench --no-run -p snmalloc-rs
