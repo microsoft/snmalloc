@@ -22,6 +22,18 @@ namespace snmalloc
     {}
 
     template<typename T>
+    static auto has_pending(int) noexcept -> decltype(T::has_pending())
+    {
+      return T::has_pending();
+    }
+
+    template<typename>
+    static bool has_pending(long) noexcept
+    {
+      return false;
+    }
+
+    template<typename T>
     static auto lookup(uintptr_t a, uintptr_t& start, size_t& size, int)
       -> decltype(T::lookup(a, start, size))
     {
@@ -58,6 +70,14 @@ namespace snmalloc
     template<class SizeAlign>
     SNMALLOC_FAST_PATH static void* allocate(SizeAlign&& getter)
     {
+      // A member holding work for this allocation goes first, so the other
+      // cannot take the allocation and drop that work.
+      if (SNMALLOC_UNLIKELY(has_pending<Second>(0)))
+      {
+        if (void* p = Second::allocate(getter))
+          return p;
+        return First::allocate(getter);
+      }
       if (void* p = First::allocate(getter))
       {
         cancel_pending<Second>(0);

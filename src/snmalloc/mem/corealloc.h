@@ -665,9 +665,11 @@ namespace snmalloc
       if constexpr (
         profile::samples_in_secondary_v<Config> && !profile::refill_sampling)
       {
+        using SampleHolder =
+          profile::sample_holder_t<typename Config::SecondaryAllocator>;
         if (
-          void* secondary = Config::SecondaryAllocator::allocate(
-            [size]() -> stl::Pair<size_t, size_t> {
+          void* secondary =
+            SampleHolder::allocate([size]() -> stl::Pair<size_t, size_t> {
               return {size, natural_alignment(size)};
             }))
         {

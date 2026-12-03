@@ -61,6 +61,37 @@ namespace
   {
     static void cancel_pending() = delete;
   };
+
+  struct CountingFirst : FirstSuccess
+  {
+    static inline size_t calls = 0;
+
+    template<typename Getter>
+    static void* allocate(Getter&&)
+    {
+      calls++;
+      return reinterpret_cast<void*>(0x1000);
+    }
+  };
+
+  struct PendingSecond : CancelSecond
+  {
+    static inline bool pending = false;
+
+    static bool has_pending() noexcept
+    {
+      return pending;
+    }
+
+    template<typename Getter>
+    static void* allocate(Getter&&)
+    {
+      if (!pending)
+        return nullptr;
+      pending = false;
+      return reinterpret_cast<void*>(0x2000);
+    }
+  };
 }
 
 int main()
@@ -79,6 +110,28 @@ int main()
   if (PlainChain::allocate([] { return 0; }) != reinterpret_cast<void*>(0x1000))
   {
     std::cerr << "chain without cancellation hook failed\n";
+    return 1;
+  }
+
+  // Work pending in the second member is served there, not dropped.
+  using PendingChain =
+    snmalloc::SecondaryAllocatorChain<CountingFirst, PendingSecond>;
+  PendingSecond::pending = true;
+  const size_t cancels = CancelSecond::cancellations;
+  if (
+    PendingChain::allocate([] { return 0; }) !=
+      reinterpret_cast<void*>(0x2000) ||
+    CountingFirst::calls != 0 || CancelSecond::cancellations != cancels)
+  {
+    std::cerr << "pending second member was not served first\n";
+    return 1;
+  }
+  if (
+    PendingChain::allocate([] { return 0; }) !=
+      reinterpret_cast<void*>(0x1000) ||
+    CountingFirst::calls != 1)
+  {
+    std::cerr << "chain without pending work skipped the first member\n";
     return 1;
   }
   return 0;
