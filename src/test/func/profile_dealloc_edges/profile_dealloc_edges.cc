@@ -297,7 +297,7 @@ int main(int argc, char** argv)
   snmalloc::UNUSED(argc, argv);
   setup();
 
-  std::cout << "[profile_h3_h4]\n";
+  std::cout << "[profile_dealloc_edges]\n";
 
 #ifdef SNMALLOC_PROFILE
   std::cout << "  (SNMALLOC_PROFILE is defined: H3+H4 hooks compiled in)\n";
@@ -314,9 +314,10 @@ int main(int argc, char** argv)
 
   if (g_fail_count == 0)
   {
-    std::cout << "[profile_h3_h4] ALL TESTS PASSED\n";
+    std::cout << "[profile_dealloc_edges] ALL TESTS PASSED\n";
     return 0;
   }
-  std::cout << "[profile_h3_h4] " << g_fail_count << " TEST(S) FAILED\n";
+  std::cout << "[profile_dealloc_edges] " << g_fail_count
+            << " TEST(S) FAILED\n";
   return 1;
 }

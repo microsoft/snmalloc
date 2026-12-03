@@ -2,7 +2,7 @@
 #include <iostream>
 #include <snmalloc/snmalloc.h>
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-#  include <snmalloc/profile/spike_freelist_trim.h>
+#  include <snmalloc/profile/refill_sampler.h>
 #endif
 #include <test/setup.h>
 
@@ -91,7 +91,7 @@ int main()
     return 1;
   }
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-  using RefillSampler = snmalloc::profile::spike::RefillSampler;
+  using RefillSampler = snmalloc::profile::RefillSampler;
   if (
     RefillSampler::ordinary_allocations_before_sample(192, 64) != 2 ||
     RefillSampler::ordinary_allocations_before_sample(193, 64) != 3)

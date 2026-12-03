@@ -7,7 +7,7 @@
 #  include <snmalloc/snmalloc_core.h>
 
 #  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-#    include <snmalloc/profile/spike_secondary.h>
+#    include <snmalloc/profile/secondary_store.h>
 #    ifdef SNMALLOC_ENABLE_GWP_ASAN_INTEGRATION
 #      include <snmalloc/mem/secondary/chain.h>
 #      include <snmalloc/mem/secondary/gwp_asan.h>
@@ -29,13 +29,13 @@ namespace snmalloc
 #    ifdef SNMALLOC_ENABLE_GWP_ASAN_INTEGRATION
   using ProfileSecondaryChain = SecondaryAllocatorChain<
     GwpAsanSecondaryAllocator,
-    profile::spike::ProfileSecondaryAllocator>;
+    profile::ProfileSecondaryAllocator>;
   using Config =
     StandardConfigClientMeta<NoClientMetaDataProvider, ProfileSecondaryChain>;
 #    else
   using Config = StandardConfigClientMeta<
     NoClientMetaDataProvider,
-    profile::spike::ProfileSecondaryAllocator>;
+    profile::ProfileSecondaryAllocator>;
 #    endif
 #  else
 #    if defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \

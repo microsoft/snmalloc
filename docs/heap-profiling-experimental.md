@@ -1,4 +1,4 @@
-# Experimental refill sampling and secondary samples
+# Experimental refill sampling and secondary sample storage
 
 The implementation is gated by independent build defines:
 
@@ -67,7 +67,7 @@ exact count is the sampler debit.
 
 The per-allocation `on_alloc` countdown compiles away in refill mode.
 
-In the refill-only cell, a fired node remains pending while the current
+In the refill-only build, a fired node remains pending while the current
 main-heap refill object is obtained. The allocator then fills in its address,
 sizes, and timestamp, installs the existing `ProfileSlot`, and broadcasts it.
 Only ordinary objects transferred behind that sampled return object debit the
@@ -111,7 +111,7 @@ Secondary allocations always take realloc's allocate-copy-free path, even
 when the requested size would otherwise remain in the same sizeclass. `calloc` still zeroes through
 the normal continuation after the secondary allocation succeeds.
 
-The secondary-only cell retains the current per-allocation countdown but
+The secondary-only build retains the current per-allocation countdown but
 prepares its decision before allocation, allowing a fired small fast-path
 request to be routed to secondary storage without recording a main-heap
 allocation first.

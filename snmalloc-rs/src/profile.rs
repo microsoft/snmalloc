@@ -1576,7 +1576,7 @@ mod tests {
         for name in [
             "sn_rust_alloc",
             "_sn_rust_alloc",
-            "_ZN8snmalloc7profile5spike13RefillSampler",
+            "_ZN8snmalloc7profile13RefillSampler",
             "__ZN8snmalloc9Allocator",
             "__rust_alloc",
             "___rust_alloc",
@@ -1807,7 +1807,7 @@ mod tests {
 
     #[cfg(feature = "symbolicate")]
     #[inline(never)]
-    fn snmalloc_rs_phase_4_4_symbolize_probe() -> std::vec::Vec<*const u8> {
+    fn snmalloc_rs_symbolize_probe() -> std::vec::Vec<*const u8> {
         let mut frames: std::vec::Vec<*const u8> = std::vec::Vec::new();
         backtrace::trace(|frame| {
             frames.push(frame.ip() as *const u8);
@@ -1819,7 +1819,7 @@ mod tests {
     #[cfg(feature = "symbolicate")]
     #[test]
     fn symbolize_resolves_known_function_name() {
-        let frames = snmalloc_rs_phase_4_4_symbolize_probe();
+        let frames = snmalloc_rs_symbolize_probe();
         assert!(!frames.is_empty(), "backtrace::trace returned no frames");
         let sample = BtSample {
             alloc_ptr: core::ptr::null(),
@@ -1834,7 +1834,7 @@ mod tests {
             resolved
                 .get(addr)
                 .and_then(|r| r.name.as_deref())
-                .map(|name| name.contains("snmalloc_rs_phase_4_4_symbolize_probe"))
+                .map(|name| name.contains("snmalloc_rs_symbolize_probe"))
                 .unwrap_or(false)
         });
         assert!(
@@ -1936,7 +1936,7 @@ mod tests {
     fn symbol_cache_cell_stable_across_pprof_writes() {
         use std::sync::Arc;
 
-        let frames = snmalloc_rs_phase_4_4_symbolize_probe();
+        let frames = snmalloc_rs_symbolize_probe();
         let p = HeapProfile::from_samples(vec![BtSample {
             alloc_ptr: core::ptr::null(),
             requested_size: 64,
@@ -1963,7 +1963,7 @@ mod tests {
     #[cfg(feature = "symbolicate")]
     #[test]
     fn symbol_cache_returns_equal_frame_on_second_call() {
-        let frames = snmalloc_rs_phase_4_4_symbolize_probe();
+        let frames = snmalloc_rs_symbolize_probe();
         assert!(!frames.is_empty());
         let addr = frames[0];
 

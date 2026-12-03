@@ -26,7 +26,7 @@
 #include "sampler.h"
 #include "secondary_traits.h"
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-#  include "spike_secondary.h"
+#  include "secondary_store.h"
 #endif
 
 #include <atomic>
@@ -510,7 +510,7 @@ namespace snmalloc::profile
     !defined(SNMALLOC_PROFILE_REFILL_SAMPLING)
     if constexpr (samples_in_secondary_v<Config>)
     {
-      spike::prepare_current_countdown_sample(requested, allocated);
+      prepare_current_countdown_sample(requested, allocated);
       return;
     }
 #  endif

@@ -410,8 +410,8 @@ impl SnMalloc {
     }
 
     /// Set the chunk decay window, in milliseconds. Zero is a valid
-    /// value. The backend read-side hook for this tunable is a
-    /// follow-up; at present the setter stores only.
+    /// value. The allocator does not read it yet; the value is only
+    /// stored.
     #[inline]
     pub fn set_decay_rate(milliseconds: u32) {
         unsafe { ffi::snmalloc_set_decay_rate(milliseconds) }
@@ -423,9 +423,8 @@ impl SnMalloc {
         unsafe { ffi::snmalloc_get_decay_rate() }
     }
 
-    /// Set the per-thread local-cache cap, in bytes. The per-thread
-    /// cache read-side hook is a follow-up; at present the setter
-    /// stores only.
+    /// Set the per-thread local-cache cap, in bytes. The allocator does
+    /// not read it yet; the value is only stored.
     #[inline]
     pub fn set_max_local_cache(bytes: u64) {
         unsafe { ffi::snmalloc_set_max_local_cache(bytes) }

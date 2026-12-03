@@ -14,7 +14,7 @@
 #  endif
 #endif
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-#  include "snmalloc/profile/spike_secondary.h"
+#  include "snmalloc/profile/secondary_store.h"
 #  ifdef SNMALLOC_ENABLE_GWP_ASAN_INTEGRATION
 #    include "snmalloc/mem/secondary/chain.h"
 #  endif
@@ -36,13 +36,13 @@ namespace snmalloc
     defined(SNMALLOC_ENABLE_GWP_ASAN_INTEGRATION)
   using ProfileSecondaryChain = SecondaryAllocatorChain<
     GwpAsanSecondaryAllocator,
-    profile::spike::ProfileSecondaryAllocator>;
+    profile::ProfileSecondaryAllocator>;
   using Config = snmalloc::
     StandardConfigClientMeta<NoClientMetaDataProvider, ProfileSecondaryChain>;
 #  elif defined(SNMALLOC_PROFILE_SECONDARY_STORAGE)
   using Config = snmalloc::StandardConfigClientMeta<
     NoClientMetaDataProvider,
-    profile::spike::ProfileSecondaryAllocator>;
+    profile::ProfileSecondaryAllocator>;
 #  elif defined(SNMALLOC_PROFILE_REFILL_SAMPLING) && \
     defined(SNMALLOC_ENABLE_GWP_ASAN_INTEGRATION)
   using RefillGwpSecondaryChain = SecondaryAllocatorChain<

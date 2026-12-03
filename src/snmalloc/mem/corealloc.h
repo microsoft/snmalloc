@@ -4,7 +4,7 @@
 #include "../ds/pool.h"
 #include "../profile/hooks.h"
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-#  include "../profile/spike_freelist_trim.h"
+#  include "../profile/refill_sampler.h"
 #endif
 #include "alloc_stats.h"
 #include "check_init.h"
@@ -755,10 +755,9 @@ namespace snmalloc
 
           // Check if secondary allocator wants to offer the memory
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-              (void)
-                profile::spike::refill_sampler.template prepare_large_sample<
-                  profile::samples_in_secondary_v<Config>>(
-                  size, round_size(size));
+              (void)profile::refill_sampler.template prepare_large_sample<
+                profile::samples_in_secondary_v<Config>>(
+                size, round_size(size));
 #endif
               void* result = Config::SecondaryAllocator::allocate(
                 [size]() -> stl::Pair<size_t, size_t> {
@@ -768,7 +767,7 @@ namespace snmalloc
               {
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
                 profile::cancel_prepared_alloc(
-                  profile::spike::refill_sampler.take_main_sample());
+                  profile::refill_sampler.take_main_sample());
 #endif
                 return Conts::success(result, size, true);
               }
@@ -808,14 +807,14 @@ namespace snmalloc
                   p,
                   size,
                   round_size(size),
-                  profile::spike::refill_sampler.take_main_sample());
+                  profile::refill_sampler.take_main_sample());
 #endif
                 return Conts::success(p, size);
               }
 
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
               profile::cancel_prepared_alloc(
-                profile::spike::refill_sampler.take_main_sample());
+                profile::refill_sampler.take_main_sample());
 #endif
               return Conts::failure(size);
             },
@@ -844,7 +843,7 @@ namespace snmalloc
       // A sample bound for the secondary allocator is consumed by the
       // `allocate` call below, so only a main-heap sample is carried on.
       profile::SampledAlloc* prepared_sample =
-        profile::spike::refill_sampler.template prepare_small_sample<
+        profile::refill_sampler.template prepare_small_sample<
           profile::samples_in_secondary_v<Config>>(
           sizeclass, sizeclass_to_size(sizeclass), size);
       if constexpr (profile::samples_in_secondary_v<Config>)
@@ -859,7 +858,7 @@ namespace snmalloc
       {
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
         profile::cancel_prepared_alloc(
-          profile::spike::refill_sampler.take_main_sample());
+          profile::refill_sampler.take_main_sample());
 #endif
         result = Conts::success(result, size, true);
 
@@ -908,7 +907,7 @@ namespace snmalloc
             return capptr_domesticate<Config>(backend_state_ptr(), p);
           };
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-        size_t limit = profile::spike::refill_sampler.transfer_limit(
+        size_t limit = profile::refill_sampler.transfer_limit(
           sizeclass, sizeclass_to_size(sizeclass));
         const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
         uint16_t transferred = 0;
@@ -918,9 +917,9 @@ namespace snmalloc
           fast_free_list,
           entropy,
           sizeclass,
-          profile::spike::refill_transfer_count(limit, sample_count),
+          profile::refill_transfer_count(limit, sample_count),
           transferred);
-        profile::spike::refill_sampler.debit(
+        profile::refill_sampler.debit(
           sizeclass, sizeclass_to_size(sizeclass), transferred - sample_count);
 #else
         auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
@@ -944,7 +943,7 @@ namespace snmalloc
           r,
           size,
           sizeclass_to_size(sizeclass),
-          profile::spike::refill_sampler.take_main_sample());
+          profile::refill_sampler.take_main_sample());
 #endif
         return ticker.check_tick(r);
       }
@@ -1001,7 +1000,7 @@ namespace snmalloc
           {
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
             profile::cancel_prepared_alloc(
-              profile::spike::refill_sampler.take_main_sample());
+              profile::refill_sampler.take_main_sample());
 #endif
             return Conts::failure(sizeclass_to_size(sizeclass));
           }
@@ -1019,7 +1018,7 @@ namespace snmalloc
             };
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
           size_t limit =
-            profile::spike::refill_sampler.transfer_limit(sizeclass, rsize);
+            profile::refill_sampler.transfer_limit(sizeclass, rsize);
           const size_t sample_count = prepared_sample == nullptr ? 0 : 1;
           uint16_t transferred = 0;
           auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
@@ -1028,9 +1027,9 @@ namespace snmalloc
             fast_free_list,
             entropy,
             sizeclass,
-            profile::spike::refill_transfer_count(limit, sample_count),
+            profile::refill_transfer_count(limit, sample_count),
             transferred);
-          profile::spike::refill_sampler.debit(
+          profile::refill_sampler.debit(
             sizeclass, rsize, transferred - sample_count);
 #else
           auto [p, still_active] = BackendSlabMetadata::alloc_free_list(
@@ -1051,7 +1050,7 @@ namespace snmalloc
           auto r = finish_alloc<Conts>(p, size);
 #ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
           profile::finalize_prepared_alloc<Config>(
-            r, size, rsize, profile::spike::refill_sampler.take_main_sample());
+            r, size, rsize, profile::refill_sampler.take_main_sample());
 #endif
           return ticker.check_tick(r);
         },

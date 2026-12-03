@@ -91,7 +91,7 @@ int main()
   const size_t baseline =
     snmalloc::profile::SamplerGlobals::list().debug_count();
   for (size_t i = 0; i < 1024 && !Secondary::has_pending(); i++)
-    snmalloc::profile::spike::prepare_current_countdown_sample(1, 1);
+    snmalloc::profile::prepare_current_countdown_sample(1, 1);
   if (!Secondary::has_pending())
   {
     std::cerr << "could not prepare overflow sample\n";

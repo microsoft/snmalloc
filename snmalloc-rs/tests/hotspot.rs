@@ -114,7 +114,7 @@ fn top_sites_call_site_degrades_to_leaf() {
 
 #[cfg(feature = "symbolicate")]
 #[inline(never)]
-fn snmalloc_rs_phase_11_3_callsite_probe_alpha() -> Vec<*const u8> {
+fn snmalloc_rs_callsite_probe_alpha() -> Vec<*const u8> {
     let mut frames: Vec<*const u8> = Vec::new();
     backtrace::trace(|frame| {
         frames.push(frame.ip() as *const u8);
@@ -125,7 +125,7 @@ fn snmalloc_rs_phase_11_3_callsite_probe_alpha() -> Vec<*const u8> {
 
 #[cfg(feature = "symbolicate")]
 #[inline(never)]
-fn snmalloc_rs_phase_11_3_callsite_probe_beta() -> Vec<*const u8> {
+fn snmalloc_rs_callsite_probe_beta() -> Vec<*const u8> {
     let mut frames: Vec<*const u8> = Vec::new();
     backtrace::trace(|frame| {
         frames.push(frame.ip() as *const u8);
@@ -137,8 +137,8 @@ fn snmalloc_rs_phase_11_3_callsite_probe_beta() -> Vec<*const u8> {
 #[cfg(feature = "symbolicate")]
 #[test]
 fn callsite_groups_by_user_caller() {
-    let alpha = snmalloc_rs_phase_11_3_callsite_probe_alpha();
-    let beta = snmalloc_rs_phase_11_3_callsite_probe_beta();
+    let alpha = snmalloc_rs_callsite_probe_alpha();
+    let beta = snmalloc_rs_callsite_probe_beta();
     assert!(!alpha.is_empty(), "alpha probe captured no frames");
     assert!(!beta.is_empty(), "beta probe captured no frames");
 

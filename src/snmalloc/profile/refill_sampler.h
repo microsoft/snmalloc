@@ -4,14 +4,14 @@
 #include "../ds_core/defines.h"
 #include "sampler.h"
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-#  include "spike_secondary.h"
+#  include "secondary_store.h"
 #endif
 
 #include <climits>
 #include <cstddef>
 #include <cstdint>
 
-namespace snmalloc::profile::spike
+namespace snmalloc::profile
 {
   /// Where the refill sampler puts a sample when the caller does not say.
 #ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
@@ -212,4 +212,4 @@ namespace snmalloc::profile::spike
       return 1;
     return count < UINT16_MAX ? static_cast<uint16_t>(count) : UINT16_MAX;
   }
-} // namespace snmalloc::profile::spike
+} // namespace snmalloc::profile

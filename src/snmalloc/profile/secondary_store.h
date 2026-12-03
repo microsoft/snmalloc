@@ -23,7 +23,7 @@
 #  include <unistd.h>
 #endif
 
-namespace snmalloc::profile::spike
+namespace snmalloc::profile
 {
   struct PendingSecondarySample
   {
@@ -422,11 +422,8 @@ namespace snmalloc::profile::spike
       return live_count_ == 0;
     }
   };
-} // namespace snmalloc::profile::spike
 
-namespace snmalloc::profile
-{
   template<>
-  inline constexpr bool
-    secondary_holds_samples_v<spike::ProfileSecondaryAllocator> = true;
+  inline constexpr bool secondary_holds_samples_v<ProfileSecondaryAllocator> =
+    true;
 } // namespace snmalloc::profile

@@ -14,7 +14,7 @@ int main()
   const size_t baseline = samples.debug_count();
 
 #  ifdef SNMALLOC_PROFILE_REFILL_SAMPLING
-  using RefillSampler = snmalloc::profile::spike::RefillSampler;
+  using RefillSampler = snmalloc::profile::RefillSampler;
   snmalloc::smallsizeclass_t exact_class{};
   RefillSampler exact;
 
@@ -38,8 +38,9 @@ int main()
   }
 
 #    ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-  void* exact_pointer = snmalloc::Config::SecondaryAllocator::allocate(
-    [] { return snmalloc::stl::Pair<size_t, size_t>{64, 64}; });
+  void* exact_pointer = snmalloc::Config::SecondaryAllocator::allocate([] {
+    return snmalloc::stl::Pair<size_t, size_t>{64, 64};
+  });
   if (exact_pointer == nullptr || samples.debug_count() != baseline + 1)
   {
     std::cerr << "exact-zero secondary sample was not published\n";

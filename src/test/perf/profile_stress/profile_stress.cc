@@ -62,7 +62,7 @@
 #  include <snmalloc/profile/profile.h>
 #  include <snmalloc/profile/record.h>
 #  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
-#    include <snmalloc/profile/spike_secondary.h>
+#    include <snmalloc/profile/secondary_store.h>
 #  endif
 #  include <snmalloc/snmalloc_core.h>
 
@@ -71,7 +71,7 @@ namespace snmalloc
 #  ifdef SNMALLOC_PROFILE_SECONDARY_STORAGE
   using Config = snmalloc::StandardConfigClientMeta<
     NoClientMetaDataProvider,
-    profile::spike::ProfileSecondaryAllocator>;
+    profile::ProfileSecondaryAllocator>;
 #  else
   // Profile-enabled Config: lazy array provider that stores a
   // std::atomic<SampledAlloc*> per allocation.  This flips
