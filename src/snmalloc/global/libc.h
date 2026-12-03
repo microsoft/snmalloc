@@ -110,7 +110,7 @@ namespace snmalloc::libc
 
     size_t sz = alloc_size(ptr);
     // Keep the current allocation if the given size is in the same sizeclass.
-    if (!secondary_owns(ptr) && sz == round_size(size))
+    if (sz == round_size(size) && !secondary_owns(ptr))
     {
       // Same pointer and sizeclass, new request size: if this allocation was
       // sampled, record the new size. The out-of-place path below is not
