@@ -114,6 +114,10 @@ namespace snmalloc
 
     static void teardown()
     {
+      // A sample prepared for an allocation this thread never made would
+      // otherwise keep its pool node. No-op unless profiling is built.
+      profile::cancel_sample<Config>();
+
       // No work required for teardown.
       if (alloc == &default_alloc)
         return;

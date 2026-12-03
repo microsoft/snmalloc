@@ -199,9 +199,15 @@ namespace snmalloc::profile
       if (SNMALLOC_LIKELY(slot->load(std::memory_order_relaxed) == nullptr))
         return;
 
-      // The profiler can free memory during its own cleanup; do not recurse.
-      if (SNMALLOC_UNLIKELY(sampler_reentered()))
+      // Clearing allocates nothing and holds no lock across a callback, so
+      // it is safe even inside the profiler, e.g. from a streaming handler
+      // that frees a sampled object. Skipping it would leave the sample
+      // listed after its memory is reused.
+      if (sampler_reentered())
+      {
+        (void)clear_profile_slot(slot);
         return;
+      }
 
       ReentrancyGuard guard;
 
