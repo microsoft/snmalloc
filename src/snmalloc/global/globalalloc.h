@@ -394,7 +394,13 @@ namespace snmalloc
     }
     else
     {
-      return p != nullptr && Config_::SecondaryAllocator::owns(p);
+      // Main-heap pointers never belong to the secondary allocator.
+      if (
+        p == nullptr ||
+        Config_::Backend::template get_metaentry<true>(address_cast(p))
+          .is_owned())
+        return false;
+      return Config_::SecondaryAllocator::owns(p);
     }
   }
 

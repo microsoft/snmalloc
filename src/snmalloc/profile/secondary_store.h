@@ -83,10 +83,12 @@ namespace snmalloc::profile
     static inline size_t cached_blocks_ = 0;
     static inline size_t cached_bytes_ = 0;
 
-    // Covers every live block, so a foreign pointer is rejected without
-    // taking the lock.
-    static inline std::atomic<uintptr_t> lo_{UINTPTR_MAX};
-    static inline std::atomic<uintptr_t> hi_{0};
+    // Live-block count per hashed 1 MiB granule. A zero count rejects a
+    // foreign pointer without taking the lock.
+    static constexpr size_t kGranuleBits = 20;
+    static constexpr size_t kFilterBits = 12;
+    static constexpr size_t kFilterSize = size_t{1} << kFilterBits;
+    static inline std::atomic<uint32_t> filter_[kFilterSize]{};
 
     static size_t page_size() noexcept
     {
@@ -132,10 +134,38 @@ namespace snmalloc::profile
       return reinterpret_cast<uintptr_t>(b->user);
     }
 
+    static size_t filter_slot(uintptr_t granule) noexcept
+    {
+      return static_cast<size_t>(
+        (static_cast<uint64_t>(granule) * 0x9E3779B97F4A7C15ULL) >>
+        (64 - kFilterBits));
+    }
+
+    /// Count `b` in (or out of) the filter slot of every granule it touches.
+    static void filter_update(const Block* b, bool add) noexcept
+    {
+      auto update = [add](std::atomic<uint32_t>& slot) {
+        if (add)
+          slot.fetch_add(1, std::memory_order_release);
+        else
+          slot.fetch_sub(1, std::memory_order_release);
+      };
+      const uintptr_t first = start_of(b) >> kGranuleBits;
+      const uintptr_t last = (start_of(b) + b->usable - 1) >> kGranuleBits;
+      if (last - first >= kFilterSize)
+      {
+        for (auto& slot : filter_)
+          update(slot);
+        return;
+      }
+      for (uintptr_t g = first; g <= last; g++)
+        update(filter_[filter_slot(g)]);
+    }
+
     static bool maybe_live(uintptr_t a) noexcept
     {
-      return a >= lo_.load(std::memory_order_acquire) &&
-        a < hi_.load(std::memory_order_acquire);
+      return filter_[filter_slot(a >> kGranuleBits)].load(
+               std::memory_order_acquire) != 0;
     }
 
     /// Number of live blocks starting at or below `a`. Lock held.
@@ -172,19 +202,6 @@ namespace snmalloc::profile
       return live_[i];
     }
 
-    static void publish_bounds() noexcept
-    {
-      if (live_count_ == 0)
-      {
-        lo_.store(UINTPTR_MAX, std::memory_order_release);
-        hi_.store(0, std::memory_order_release);
-        return;
-      }
-      const Block* last = live_[live_count_ - 1];
-      lo_.store(start_of(live_[0]), std::memory_order_release);
-      hi_.store(start_of(last) + last->usable, std::memory_order_release);
-    }
-
     /// Lock held.
     static bool insert_live(Block* b) noexcept
     {
@@ -201,7 +218,7 @@ namespace snmalloc::profile
         &live_[i + 1], &live_[i], (live_count_ - i) * sizeof(Block*));
       live_[i] = b;
       live_count_++;
-      publish_bounds();
+      filter_update(b, true);
       return true;
     }
 
@@ -217,7 +234,7 @@ namespace snmalloc::profile
       std::memmove(
         &live_[i], &live_[i + 1], (live_count_ - i - 1) * sizeof(Block*));
       live_count_--;
-      publish_bounds();
+      filter_update(b, false);
       return b;
     }
 
