@@ -14,6 +14,7 @@
 
 #include "../ds_aal/prevent_fork.h"
 #include "../ds_core/defines.h"
+#include "os_memory.h"
 #include "sampled_alloc.h"
 
 #include <atomic>
@@ -21,13 +22,6 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
-
-#if defined(_WIN32)
-#  include <windows.h>
-#else
-#  include <sys/mman.h>
-#  include <unistd.h>
-#endif
 
 #ifndef SNMALLOC_PROFILE_POOL_CAPACITY
 #  define SNMALLOC_PROFILE_POOL_CAPACITY 16384
@@ -88,7 +82,7 @@ namespace snmalloc::profile
       }
 
       const size_t bytes = Capacity * sizeof(SampledAlloc);
-      void* base = os_reserve(bytes);
+      void* base = os::map(bytes);
       if (base == nullptr)
       {
         // Publish as initialised with `nodes_` still null: the pool is
@@ -223,42 +217,13 @@ namespace snmalloc::profile
       return {static_cast<uint32_t>(raw), static_cast<uint32_t>(raw >> 32)};
     }
 
-    static void* os_reserve(size_t bytes) noexcept
-    {
-#if defined(_WIN32)
-      return ::VirtualAlloc(
-        nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-      void* p = ::mmap(
-        nullptr,
-        bytes,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        -1,
-        0);
-      if (p == MAP_FAILED)
-        return nullptr;
-      return p;
-#endif
-    }
-
-    static void os_release(void* base, size_t bytes) noexcept
-    {
-#if defined(_WIN32)
-      (void)bytes;
-      ::VirtualFree(base, 0, MEM_RELEASE);
-#else
-      ::munmap(base, bytes);
-#endif
-    }
-
     void release_storage() noexcept
     {
       if (nodes_ == nullptr)
         return;
       for (uint32_t i = 0; i < Capacity; ++i)
         nodes_[i].~SampledAlloc();
-      os_release(nodes_, Capacity * sizeof(SampledAlloc));
+      os::unmap(nodes_, Capacity * sizeof(SampledAlloc));
       nodes_ = nullptr;
       initialized_.store(false, std::memory_order_release);
       initializing_.store(false, std::memory_order_release);

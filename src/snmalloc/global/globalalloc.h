@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../mem/mem.h"
+#include "../mem/secondary/optional.h"
 #include "threadalloc.h"
 
 #ifdef SNMALLOC_PROFILE
@@ -40,31 +41,6 @@ namespace snmalloc
 
   namespace detail
   {
-    template<typename SA>
-    auto secondary_lookup(uintptr_t a, uintptr_t& start, size_t& size, int)
-      -> decltype(SA::lookup(a, start, size))
-    {
-      return SA::lookup(a, start, size);
-    }
-
-    template<typename SA>
-    bool secondary_lookup(uintptr_t, uintptr_t&, size_t&, long)
-    {
-      return false;
-    }
-
-    template<typename SA>
-    auto secondary_is_empty(int) -> decltype(SA::debug_is_empty())
-    {
-      return SA::debug_is_empty();
-    }
-
-    template<typename SA>
-    bool secondary_is_empty(long)
-    {
-      return true;
-    }
-
     /**
      * If a secondary allocator that tracks object bounds owns `p`, set
      * `start` and `size` to its object. Main-heap pointers return false
@@ -84,17 +60,9 @@ namespace snmalloc
       }
       else
       {
-        static_assert(
-          sizeof(address_t) == sizeof(uintptr_t),
-          "secondary lookup needs address_t to be an integer address");
-        uintptr_t s = 0;
-        if (
-          SNMALLOC_LIKELY(entry.is_owned()) ||
-          !secondary_lookup<typename Config_::SecondaryAllocator>(
-            static_cast<uintptr_t>(p), s, size, 0))
-          return false;
-        start = static_cast<address_t>(s);
-        return true;
+        return !entry.is_owned() &&
+          secondary::lookup<typename Config_::SecondaryAllocator>(
+            p, start, size, 0);
       }
     }
   } // namespace detail
@@ -152,7 +120,7 @@ namespace snmalloc
     }
 
     const bool secondary_okay =
-      detail::secondary_is_empty<typename Config_::SecondaryAllocator>(0);
+      secondary::debug_is_empty<typename Config_::SecondaryAllocator>(0);
     okay = okay && secondary_okay;
 
     if (result != nullptr)

@@ -1,11 +1,13 @@
 #pragma once
 
+#include "../aal/address.h"
 #include "../ds/sizeclasstable.h"
 #include "../ds_aal/flaglock.h"
 #include "../ds_core/defines.h"
 #include "allocation_sample_list.h"
 #include "lifetime_histogram.h"
 #include "node_pool.h"
+#include "os_memory.h"
 #include "reentrancy_guard.h"
 #include "sampler.h"
 #include "secondary_traits.h"
@@ -15,13 +17,6 @@
 #include <cstdint>
 #include <cstring>
 #include <stddef.h>
-
-#if defined(_WIN32)
-#  include <windows.h>
-#else
-#  include <sys/mman.h>
-#  include <unistd.h>
-#endif
 
 namespace snmalloc::profile
 {
@@ -90,51 +85,12 @@ namespace snmalloc::profile
     static constexpr size_t kFilterSize = size_t{1} << kFilterBits;
     static inline std::atomic<uint32_t> filter_[kFilterSize]{};
 
-    static size_t page_size() noexcept
+    static address_t start_of(const Block* b) noexcept
     {
-#if defined(_WIN32)
-      SYSTEM_INFO info;
-      ::GetSystemInfo(&info);
-      return info.dwPageSize;
-#else
-      long result = ::sysconf(_SC_PAGESIZE);
-      return result > 0 ? static_cast<size_t>(result) : 4096;
-#endif
+      return address_cast(b->user);
     }
 
-    static void* map(size_t bytes) noexcept
-    {
-#if defined(_WIN32)
-      return ::VirtualAlloc(
-        nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-      void* p = ::mmap(
-        nullptr,
-        bytes,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        -1,
-        0);
-      return p == MAP_FAILED ? nullptr : p;
-#endif
-    }
-
-    static void unmap(void* p, size_t bytes) noexcept
-    {
-#if defined(_WIN32)
-      UNUSED(bytes);
-      ::VirtualFree(p, 0, MEM_RELEASE);
-#else
-      ::munmap(p, bytes);
-#endif
-    }
-
-    static uintptr_t start_of(const Block* b) noexcept
-    {
-      return reinterpret_cast<uintptr_t>(b->user);
-    }
-
-    static size_t filter_slot(uintptr_t granule) noexcept
+    static size_t filter_slot(address_t granule) noexcept
     {
       return static_cast<size_t>(
         (static_cast<uint64_t>(granule) * 0x9E3779B97F4A7C15ULL) >>
@@ -150,26 +106,26 @@ namespace snmalloc::profile
         else
           slot.fetch_sub(1, std::memory_order_release);
       };
-      const uintptr_t first = start_of(b) >> kGranuleBits;
-      const uintptr_t last = (start_of(b) + b->usable - 1) >> kGranuleBits;
+      const address_t first = start_of(b) >> kGranuleBits;
+      const address_t last = (start_of(b) + b->usable - 1) >> kGranuleBits;
       if (last - first >= kFilterSize)
       {
         for (auto& slot : filter_)
           update(slot);
         return;
       }
-      for (uintptr_t g = first; g <= last; g++)
+      for (address_t g = first; g <= last; g++)
         update(filter_[filter_slot(g)]);
     }
 
-    static bool maybe_live(uintptr_t a) noexcept
+    static bool maybe_live(address_t a) noexcept
     {
       return filter_[filter_slot(a >> kGranuleBits)].load(
                std::memory_order_acquire) != 0;
     }
 
     /// Number of live blocks starting at or below `a`. Lock held.
-    static size_t upper_bound(uintptr_t a) noexcept
+    static size_t upper_bound(address_t a) noexcept
     {
       size_t lo = 0;
       size_t hi = live_count_;
@@ -185,7 +141,7 @@ namespace snmalloc::profile
     }
 
     /// Index of the live block containing `a`, or `live_count_`. Lock held.
-    static size_t index_containing(uintptr_t a) noexcept
+    static size_t index_containing(address_t a) noexcept
     {
       const size_t i = upper_bound(a);
       if (i == 0)
@@ -196,7 +152,7 @@ namespace snmalloc::profile
 
     static Block* find_exact(const void* p) noexcept
     {
-      const size_t i = index_containing(reinterpret_cast<uintptr_t>(p));
+      const size_t i = index_containing(address_cast(p));
       if (i == live_count_ || live_[i]->user != p)
         return nullptr;
       return live_[i];
@@ -207,7 +163,7 @@ namespace snmalloc::profile
     {
       if (live_ == nullptr)
       {
-        live_ = static_cast<Block**>(map(kIndexCapacity * sizeof(Block*)));
+        live_ = static_cast<Block**>(os::map(kIndexCapacity * sizeof(Block*)));
         if (live_ == nullptr)
           return false;
       }
@@ -227,7 +183,7 @@ namespace snmalloc::profile
     {
       if (live_count_ == 0)
         return nullptr;
-      const size_t i = index_containing(reinterpret_cast<uintptr_t>(p));
+      const size_t i = index_containing(address_cast(p));
       if (i == live_count_ || live_[i]->user != p)
         return nullptr;
       Block* b = live_[i];
@@ -270,26 +226,41 @@ namespace snmalloc::profile
           return;
         }
       }
-      unmap(b, b->mapping_size);
+      os::unmap(b, b->mapping_size);
     }
 
     static Block* map_block(size_t capacity, size_t align) noexcept
     {
-      const size_t page = page_size();
+      const size_t page = os::page_size();
       const size_t align_slop = align - 1;
-      if (capacity > SIZE_MAX - sizeof(Block) - align_slop - (page - 1))
+      if (capacity > SIZE_MAX - sizeof(Block) - align_slop - 2 * page)
         return nullptr;
       const size_t needed = sizeof(Block) + align_slop + capacity;
-      const size_t mapping_size = (needed + page - 1) & ~(page - 1);
-      void* mapping = map(mapping_size);
+      size_t mapping_size = bits::align_up(needed, page);
+      void* mapping = os::map(mapping_size);
       if (mapping == nullptr)
         return nullptr;
+      void* user =
+        pointer_align_up(pointer_offset(mapping, sizeof(Block)), align);
+      if (align > page)
+      {
+        // Keep one header page before `user` and return the alignment slack
+        // on either side, so a large sample costs about what it would in the
+        // main heap.
+        void* head = pointer_offset_signed(user, -static_cast<ptrdiff_t>(page));
+        void* tail = pointer_offset(user, bits::align_up(capacity, page));
+        void* end = pointer_offset(mapping, mapping_size);
+        if (
+          os::unmap_part(mapping, pointer_diff(mapping, head)) &&
+          os::unmap_part(tail, pointer_diff(tail, end)))
+        {
+          mapping = head;
+          mapping_size = pointer_diff(head, tail);
+        }
+      }
       Block* block = new (mapping) Block{};
-      uintptr_t user = reinterpret_cast<uintptr_t>(block + 1);
-      user = (user + align - 1) & ~(align - 1);
-      block->user = reinterpret_cast<void*>(user);
-      block->capacity =
-        mapping_size - (user - reinterpret_cast<uintptr_t>(block));
+      block->user = user;
+      block->capacity = mapping_size - pointer_diff(block, user);
       block->mapping_size = mapping_size;
       return block;
     }
@@ -378,7 +349,7 @@ namespace snmalloc::profile
     static void deallocate(void* pointer)
     {
       Block* block = nullptr;
-      if (maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+      if (maybe_live(address_cast(pointer)))
       {
         FlagLock guard{lock_};
         block = remove_live(pointer);
@@ -407,7 +378,7 @@ namespace snmalloc::profile
     SNMALLOC_FAST_PATH
     static size_t alloc_size(const void* pointer)
     {
-      if (!maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+      if (!maybe_live(address_cast(pointer)))
         return 0;
       FlagLock guard{lock_};
       Block* block = find_exact(pointer);
@@ -417,7 +388,7 @@ namespace snmalloc::profile
     SNMALLOC_FAST_PATH
     static bool owns(const void* pointer)
     {
-      if (!maybe_live(reinterpret_cast<uintptr_t>(pointer)))
+      if (!maybe_live(address_cast(pointer)))
         return false;
       FlagLock guard{lock_};
       return find_exact(pointer) != nullptr;
@@ -427,7 +398,7 @@ namespace snmalloc::profile
      * If `a` is inside a live block, set `start` and `size` to that block's
      * start and usable size.
      */
-    static bool lookup(uintptr_t a, uintptr_t& start, size_t& size) noexcept
+    static bool lookup(address_t a, address_t& start, size_t& size) noexcept
     {
       if (!maybe_live(a))
         return false;
@@ -438,6 +409,14 @@ namespace snmalloc::profile
       start = start_of(live_[i]);
       size = live_[i]->usable;
       return true;
+    }
+
+    /// Bytes mapped for the live block at `p`, or 0.
+    static size_t debug_mapping_size(const void* p) noexcept
+    {
+      FlagLock guard{lock_};
+      const Block* b = find_exact(p);
+      return b == nullptr ? 0 : b->mapping_size;
     }
 
     static bool debug_is_empty() noexcept

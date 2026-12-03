@@ -199,6 +199,40 @@ int main()
       }
     }
   }
+  // A large sample is aligned to its size; the alignment slack is unmapped.
+  void* large = nullptr;
+  for (size_t i = 0; i < 64 && large == nullptr; i++)
+  {
+    void* p = snmalloc::alloc((size_t{1} << 20) + 1);
+    if (Secondary::owns(p))
+      large = p;
+    else
+      snmalloc::dealloc(p);
+  }
+  if (large == nullptr)
+  {
+    std::cerr << "no large secondary sample\n";
+    return 1;
+  }
+  const size_t large_usable = snmalloc::alloc_size(large);
+  const size_t mapped =
+    snmalloc::profile::ProfileSecondaryAllocator::debug_mapping_size(large);
+  const size_t align = snmalloc::natural_alignment(large_usable);
+  if ((reinterpret_cast<uintptr_t>(large) & (align - 1)) != 0)
+  {
+    std::cerr << "large secondary sample is misaligned\n";
+    return 1;
+  }
+#  if !defined(_WIN32)
+  if (mapped > large_usable + 2 * snmalloc::profile::os::page_size())
+  {
+    std::cerr << "large secondary sample maps " << mapped << " bytes for "
+              << large_usable << "\n";
+    return 1;
+  }
+#  endif
+  snmalloc::dealloc(large);
+
   if (snmalloc::profile::SamplerGlobals::list().debug_count() != baseline)
   {
     std::cerr << "secondary samples did not drain\n";
