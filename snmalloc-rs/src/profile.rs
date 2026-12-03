@@ -291,6 +291,10 @@ impl Default for Weight {
 ///
 /// Only present when the `symbolicate` Cargo feature is enabled. See
 /// [`HeapProfile::symbolize`].
+///
+/// With inlining one address belongs to several functions. `name`,
+/// `file` and `line` describe the outermost one, the function the code
+/// was compiled into; [`ResolvedFrame::symbols`] lists all of them.
 #[cfg(feature = "symbolicate")]
 #[derive(Clone, Debug, Default)]
 pub struct ResolvedFrame {
@@ -298,9 +302,24 @@ pub struct ResolvedFrame {
     /// inside one process lifetime and matches the values in
     /// [`BtSample::stack`].
     pub address: *const u8,
-    /// Demangled function name, e.g.
+    /// Demangled function name without the crate hash, e.g.
     /// `snmalloc_rs::profile::HeapProfile::snapshot`.
     /// `None` when the address falls in code without symbol info.
+    pub name: Option<String>,
+    /// Source file path, when known.
+    pub file: Option<String>,
+    /// 1-based source line, when known.
+    pub line: Option<u32>,
+    /// Every function at this address, innermost (inlined) first and
+    /// outermost last. Empty when the symbol backend found nothing.
+    pub symbols: Vec<FrameSymbol>,
+}
+
+/// One function in a [`ResolvedFrame`].
+#[cfg(feature = "symbolicate")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameSymbol {
+    /// Demangled function name without the crate hash.
     pub name: Option<String>,
     /// Source file path, when known.
     pub file: Option<String>,
@@ -1057,36 +1076,81 @@ fn warn_callsite_unsymbolicated_once() {
 #[inline]
 fn warn_callsite_unsymbolicated_once() {}
 
-/// Allocator-namespace prefix matcher used by the CallSite
-/// bucketing path. Returns `true` iff the resolved frame name
-/// belongs to one of snmalloc's own crates / C++ namespaces and
-/// should therefore be skipped while searching for the first user
-/// frame.
+/// True if `name` is one of snmalloc's own functions, or a Rust or C
+/// allocation entry point that only forwards to snmalloc.
 ///
-/// The list covers both demangled and mangled
-/// forms. `backtrace::resolve` returns demangled names on macOS
-/// and most modern Linux toolchains, but mangled fallbacks do
-/// occasionally show up (stripped binaries, custom symbol
-/// providers); recognising both keeps the filter robust.
+/// Names come from [`resolve_one`], demangled without crate hashes. A
+/// trait impl starts with `<`, as in
+/// `<snmalloc_rs::SnMalloc as core::alloc::global::GlobalAlloc>::alloc`.
+/// Mach-O adds one leading `_` to every symbol, so `sn_rust_alloc`
+/// resolves as `_sn_rust_alloc` and `_ZN8snmalloc...` as `__ZN8snmalloc...`.
 #[cfg(feature = "symbolicate")]
 pub(crate) fn is_allocator_frame_name(name: &str) -> bool {
-    if name.starts_with("snmalloc::")
-        || name.starts_with("snmalloc_rs::")
-        || name.starts_with("snmalloc_sys::")
+    let path = name.strip_prefix('<').unwrap_or(name);
+    if path.starts_with("snmalloc::")
+        || path.starts_with("snmalloc_rs::")
+        || path.starts_with("snmalloc_sys::")
     {
         return true;
     }
-    // Mach-O adds one leading underscore to every symbol, so `sn_rust_alloc`
-    // resolves as `_sn_rust_alloc` and `_ZN8snmalloc...` as `__ZN8snmalloc...`.
     let bare = name.trim_start_matches('_');
-    bare.starts_with("ZN8snmalloc")
-        || bare.starts_with("sn_rust_")
-        || bare.starts_with("rust_alloc")
-        || bare.starts_with("rust_dealloc")
-        || bare.starts_with("rust_realloc")
-        || bare.starts_with("rg_alloc")
-        || bare.starts_with("rg_dealloc")
-        || bare.starts_with("rg_realloc")
+    if bare.starts_with("ZN8snmalloc") || bare.starts_with("sn_rust_") {
+        return true;
+    }
+    let shim = name
+        .strip_prefix("__rustc::")
+        .unwrap_or(name)
+        .trim_start_matches('_');
+    matches!(
+        shim,
+        "rust_alloc"
+            | "rust_alloc_zeroed"
+            | "rust_dealloc"
+            | "rust_realloc"
+            | "rg_alloc"
+            | "rg_alloc_zeroed"
+            | "rg_dealloc"
+            | "rg_realloc"
+            | "malloc"
+            | "calloc"
+            | "realloc"
+            | "free"
+            | "aligned_alloc"
+            | "posix_memalign"
+            | "memalign"
+    )
+}
+
+/// True for snmalloc's own C++ sources, so frames that resolve to a file but
+/// no name (as inlined C++ often does) still count as allocator frames.
+#[cfg(feature = "symbolicate")]
+fn is_allocator_source_file(file: &str) -> bool {
+    let file = file.replace('\\', "/");
+    file.contains("/src/snmalloc/") && (file.ends_with(".h") || file.ends_with(".cc"))
+}
+
+#[cfg(feature = "symbolicate")]
+fn is_allocator_symbol(symbol: &FrameSymbol) -> bool {
+    match symbol.name.as_deref() {
+        Some(name) => is_allocator_frame_name(name),
+        None => symbol
+            .file
+            .as_deref()
+            .map(is_allocator_source_file)
+            .unwrap_or(false),
+    }
+}
+
+/// The application part of a frame: its symbols with the inlined allocator
+/// functions at the front removed. `None` if every symbol belongs to the
+/// allocator. A frame with no symbols counts as application code.
+#[cfg(feature = "symbolicate")]
+pub(crate) fn application_symbols(frame: &ResolvedFrame) -> Option<&[FrameSymbol]> {
+    match frame.symbols.iter().position(|s| !is_allocator_symbol(s)) {
+        Some(first) => Some(&frame.symbols[first..]),
+        None if frame.symbols.is_empty() => Some(&[]),
+        None => None,
+    }
 }
 
 /// Walk a captured stack innermost-first and return the first
@@ -1110,8 +1174,7 @@ fn callsite_bucket_frame(
     for &addr in stack {
         let in_allocator = resolved
             .get(&addr)
-            .and_then(|r| r.name.as_deref())
-            .map(is_allocator_frame_name)
+            .map(|r| application_symbols(r).is_none())
             .unwrap_or(false);
         if !in_allocator {
             return addr;
@@ -1124,52 +1187,42 @@ fn callsite_bucket_frame(
 /// a [`ResolvedFrame`] with whatever metadata the symbol backend
 /// supplied; absent fields stay `None`.
 ///
-/// Some frames yield more than one [`backtrace::Symbol`] (typically
-/// inlined functions). We prefer the first symbol with a non-empty
-/// name — the outermost / "physical" function — because that's the
-/// one whose address matches the frame. Inlined-function
-/// details are useful for higher-fidelity tooling (speedscope JSON,
-/// pprof) but would inflate a folded-stack line into something
-/// ambiguous to the consumer.
+/// The backend reports inlined functions innermost first, so the last
+/// symbol is the outermost function. Names are formatted with `{:#}`,
+/// which drops Rust crate hashes (`snmalloc_rs[4dc8...]::` becomes
+/// `snmalloc_rs::`).
 #[cfg(feature = "symbolicate")]
 fn resolve_one(addr: *const u8) -> ResolvedFrame {
-    let mut frame = ResolvedFrame {
-        address: addr,
-        name: None,
-        file: None,
-        line: None,
-    };
-    // SAFETY: `resolve_unsynchronized` documents that it is unsafe
-    // because it touches process-global symbolicator state without an
-    // internal lock. In practice our callers (`symbolize`) are
-    // already single-threaded over their own `HeapProfile`, and the
-    // backtrace crate's documented contract is satisfied for typical
-    // application-level use. We use the synchronised entry point
-    // (`resolve`) instead so we don't need to enforce that contract
-    // ourselves.
+    let mut symbols: Vec<FrameSymbol> = Vec::new();
+    // `resolve` takes the backtrace crate's global lock, so concurrent
+    // callers need no extra synchronisation.
     backtrace::resolve(addr as *mut core::ffi::c_void, |sym| {
-        if frame.name.is_none() {
-            if let Some(name) = sym.name() {
-                let demangled = alloc::format!("{}", name);
-                if !demangled.is_empty() {
-                    frame.name = Some(demangled);
-                }
-            }
-        }
-        if frame.file.is_none() {
-            if let Some(path) = sym.filename() {
-                if let Some(s) = path.to_str() {
-                    frame.file = Some(String::from(s));
-                }
-            }
-        }
-        if frame.line.is_none() {
-            if let Some(line) = sym.lineno() {
-                frame.line = Some(line);
-            }
-        }
+        symbols.push(FrameSymbol {
+            name: sym
+                .name()
+                .map(|name| alloc::format!("{:#}", name))
+                .filter(|name| !name.is_empty()),
+            file: sym
+                .filename()
+                .and_then(|path| path.to_str())
+                .map(String::from),
+            line: sym.lineno(),
+        });
     });
-    frame
+    let outermost = symbols
+        .iter()
+        .rev()
+        .find(|s| s.name.is_some())
+        .or(symbols.last())
+        .cloned()
+        .unwrap_or_default();
+    ResolvedFrame {
+        address: addr,
+        name: outermost.name,
+        file: outermost.file,
+        line: outermost.line,
+        symbols,
+    }
 }
 
 /// Process-global memoization for [`resolve_one`].
@@ -1244,9 +1297,10 @@ pub fn clear_symbol_cache() {
 /// used in the folded format — with resolved frame names substituted
 /// in wherever the symbolicator produced a non-`None` name.
 ///
-/// Frames with no resolved name fall back to the same `0x` +
-/// 16-hex-digit rendering used by [`render_stack_key`], so the
-/// output is always non-empty for a non-empty stack.
+/// Inlined functions become frames of their own. Frames with no
+/// resolved name fall back to the same `0x` + 16-hex-digit rendering
+/// used by [`render_stack_key`], so the output is always non-empty for
+/// a non-empty stack.
 ///
 /// Frame names are sanitised to keep the folded format
 /// unambiguous: any `;` or space in a resolved name is replaced with
@@ -1264,20 +1318,28 @@ fn render_stack_key_symbolized(
         if i > 0 {
             key.push(';');
         }
-        let resolved_name = resolved.get(frame).and_then(|r| r.name.as_deref());
-        match resolved_name {
-            Some(name) => {
-                for ch in name.chars() {
-                    if ch == ';' || ch == ' ' {
-                        key.push('_');
-                    } else {
-                        key.push(ch);
-                    }
-                }
+        let mut names = resolved
+            .get(frame)
+            .map(|r| r.symbols.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .rev()
+            .filter_map(|s| s.name.as_deref())
+            .peekable();
+        if names.peek().is_none() {
+            let addr = *frame as usize;
+            write!(&mut key, "0x{:016x}", addr).expect("writing to String is infallible");
+        }
+        for (j, name) in names.enumerate() {
+            if j > 0 {
+                key.push(';');
             }
-            None => {
-                let addr = *frame as usize;
-                write!(&mut key, "0x{:016x}", addr).expect("writing to String is infallible");
+            for ch in name.chars() {
+                if ch == ';' || ch == ' ' {
+                    key.push('_');
+                } else {
+                    key.push(ch);
+                }
             }
         }
     }
@@ -1580,11 +1642,23 @@ mod tests {
             "__ZN8snmalloc9Allocator",
             "__rust_alloc",
             "___rust_alloc",
+            "__rustc::__rust_alloc_zeroed",
             "snmalloc_rs::SnMalloc::alloc",
+            "<snmalloc_rs::SnMalloc as core::alloc::global::GlobalAlloc>::alloc",
+            "malloc",
+            "_malloc",
         ] {
             assert!(is_allocator_frame_name(name), "{name}");
         }
-        for name in ["main", "_main", "my_crate::snmalloc_user", "_ZN5other"] {
+        for name in [
+            "main",
+            "_main",
+            "my_crate::snmalloc_user",
+            "_ZN5other",
+            "rust_alloc_tracker::record",
+            "__rust_alloc_error_handler",
+            "malloc_trim_helper",
+        ] {
             assert!(!is_allocator_frame_name(name), "{name}");
         }
     }

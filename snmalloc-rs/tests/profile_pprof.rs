@@ -2,6 +2,8 @@
 
 use snmalloc_rs::{HeapProfile, SnMalloc, Weight};
 use std::alloc::{GlobalAlloc, Layout};
+#[cfg(feature = "symbolicate")]
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -170,6 +172,71 @@ fn decode_profile(buf: &[u8]) -> DecodedProfile {
         _ => {}
     });
     out
+}
+
+#[cfg(feature = "symbolicate")]
+/// Every sample's stack as function names: one entry per location,
+/// innermost first, each holding that location's lines innermost first.
+fn decode_stacks(buf: &[u8]) -> Vec<Vec<Vec<String>>> {
+    let mut strings: Vec<String> = Vec::new();
+    let mut functions: HashMap<u64, u64> = HashMap::new();
+    let mut locations: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut samples: Vec<Vec<u64>> = Vec::new();
+    let varint_of = |payload: &[u8]| read_varint(payload).0;
+    walk(buf, |field, wire, payload| match (field, wire) {
+        (2, WIRE_TYPE_LEN) => {
+            let mut ids = Vec::new();
+            walk(payload, |sf, sw, sp| {
+                if sf == 1 && sw == WIRE_TYPE_LEN {
+                    let mut j = 0usize;
+                    while j < sp.len() {
+                        let (v, n) = read_varint(&sp[j..]);
+                        j += n;
+                        ids.push(v);
+                    }
+                }
+            });
+            samples.push(ids);
+        }
+        (4, WIRE_TYPE_LEN) => {
+            let mut id = 0;
+            let mut lines = Vec::new();
+            walk(payload, |lf, lw, lp| match (lf, lw) {
+                (1, WIRE_TYPE_VARINT) => id = varint_of(lp),
+                (4, WIRE_TYPE_LEN) => walk(lp, |f, w, p| {
+                    if f == 1 && w == WIRE_TYPE_VARINT {
+                        lines.push(varint_of(p));
+                    }
+                }),
+                _ => {}
+            });
+            locations.insert(id, lines);
+        }
+        (5, WIRE_TYPE_LEN) => {
+            let (mut id, mut name) = (0, 0);
+            walk(payload, |ff, fw, fp| match (ff, fw) {
+                (1, WIRE_TYPE_VARINT) => id = varint_of(fp),
+                (2, WIRE_TYPE_VARINT) => name = varint_of(fp),
+                _ => {}
+            });
+            functions.insert(id, name);
+        }
+        (6, WIRE_TYPE_LEN) => strings.push(String::from_utf8_lossy(payload).into_owned()),
+        _ => {}
+    });
+    samples
+        .iter()
+        .map(|ids| {
+            ids.iter()
+                .map(|id| {
+                    locations[id]
+                        .iter()
+                        .map(|f| strings[functions[f] as usize].clone())
+                        .collect()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 #[test]
@@ -397,29 +464,25 @@ fn pprof_stack_starts_at_application_allocation_site() {
     profile
         .write_pprof(&mut buf, Weight::Allocated)
         .expect("Vec<u8> write is infallible");
-    let decoded = decode_profile(&buf);
+    let stacks = decode_stacks(&buf);
 
+    // Other allocations made while sampling is on (the test harness, `ptrs`)
+    // are sampled too; only the ones that went through `app_alloc` count.
+    let app_stacks: Vec<&Vec<Vec<String>>> = stacks
+        .iter()
+        .filter(|stack| stack.iter().flatten().any(|f| f.ends_with("app_alloc")))
+        .collect();
     assert!(
-        decoded
-            .strings
-            .iter()
-            .any(|name| name.contains("app_alloc")),
-        "application allocation helper missing from pprof strings: {:?}",
-        decoded.strings
+        app_stacks.len() >= 128,
+        "only {} of {} samples reached app_alloc",
+        app_stacks.len(),
+        stacks.len()
     );
-    let drop_frames = decoded.drop_frames.expect("drop_frames is set") as usize;
-    assert!(decoded.strings[drop_frames].contains("snmalloc::"));
-    for (i, name) in decoded.strings.iter().enumerate() {
-        if i == drop_frames {
-            continue;
-        }
+    for stack in app_stacks {
+        let leaf = &stack[0][0];
         assert!(
-            !name.starts_with("snmalloc::")
-                && !name.starts_with("snmalloc_rs::")
-                && !name.starts_with("snmalloc_sys::")
-                && !name.trim_start_matches('_').starts_with("sn_rust_")
-                && !name.trim_start_matches('_').starts_with("ZN8snmalloc"),
-            "allocator frame was not stripped from pprof stack: {name}"
+            leaf.ends_with("allocation_bridge"),
+            "pprof stack must start at the allocation site, got {leaf:?} in {stack:?}"
         );
     }
 

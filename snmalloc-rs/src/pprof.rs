@@ -68,17 +68,19 @@ use std::io;
 use std::io::Write;
 
 #[cfg(feature = "symbolicate")]
-use crate::profile::{is_allocator_frame_name, ResolvedFrame};
+use crate::profile::{application_symbols, FrameSymbol, ResolvedFrame};
 use crate::profile::{BtSample, HeapProfile, Weight};
 
 /// Frames `go tool pprof` hides when it symbolizes a profile: the
 /// allocator entry points and everything they call, as tcmalloc does with
 /// its own entry points. Mach-O symbols carry one extra leading `_`.
-const DROP_FRAMES: &str = "snmalloc::.*|snmalloc_rs::.*|snmalloc_sys::.*|\
+///
+/// Rust names may carry a crate hash (`snmalloc_rs[4dc8...]::`) and trait
+/// impls start with `<`.
+const DROP_FRAMES: &str = "<?snmalloc(_rs|_sys)?(\\[[0-9a-f]+\\])?::.*|\
      _{0,2}ZN8snmalloc.*|_?sn_rust_.*|\
-     _{0,3}rust_(alloc|alloc_zeroed|dealloc|realloc).*|\
-     _{0,3}rg_(alloc|alloc_zeroed|dealloc|realloc).*|\
-     malloc|calloc|realloc|free|aligned_alloc|posix_memalign|memalign";
+     (__rustc(\\[[0-9a-f]+\\])?::)?_{0,3}(rust|rg)_(alloc|alloc_zeroed|dealloc|realloc)|\
+     _?(malloc|calloc|realloc|free|aligned_alloc|posix_memalign|memalign)";
 
 const WIRE_TYPE_VARINT: u32 = 0;
 const WIRE_TYPE_LEN: u32 = 2;
@@ -91,8 +93,7 @@ fn pprof_stack<'a>(
     let first_application_frame = sample.stack.iter().position(|frame| {
         resolved
             .get(frame)
-            .and_then(|r| r.name.as_deref())
-            .map(|name| !is_allocator_frame_name(name))
+            .map(|r| application_symbols(r).is_some())
             .unwrap_or(true)
     });
     match first_application_frame {
@@ -259,7 +260,7 @@ pub(crate) fn write_pprof<W: Write>(
     let resolved = profile.symbolize();
 
     let mut addr_to_loc: BTreeMap<usize, u64> = BTreeMap::new();
-    let mut addr_to_func: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut name_file_to_func: BTreeMap<(u32, u32), u64> = BTreeMap::new();
     let mut next_location_id: u64 = 1;
     let mut next_function_id: u64 = 1;
 
@@ -276,49 +277,62 @@ pub(crate) fn write_pprof<W: Write>(
             if addr_to_loc.contains_key(&addr) {
                 continue;
             }
+            // One (name, file, line) per function at this address, innermost
+            // first, as pprof's Location.line expects.
             #[cfg(feature = "symbolicate")]
-            let (name_idx, file_idx, line_no) = {
-                let r = resolved.get(&(frame as *const u8));
-                let name = r.and_then(|r| r.name.as_deref());
-                let file = r.and_then(|r| r.file.as_deref()).unwrap_or("");
-                let line = r.and_then(|r| r.line).unwrap_or(0) as i64;
-                let nm = match name {
-                    Some(n) => strings.intern(n),
-                    None => strings.intern(&hex_addr(addr)),
-                };
-                (nm, strings.intern(file), line)
+            let lines: Vec<(u32, u32, i64)> = {
+                let symbols: &[FrameSymbol] = resolved
+                    .get(&frame)
+                    .and_then(application_symbols)
+                    .filter(|symbols| symbols.iter().any(|s| s.name.is_some()))
+                    .unwrap_or(&[]);
+                if symbols.is_empty() {
+                    alloc::vec![(strings.intern(&hex_addr(addr)), 0, 0)]
+                } else {
+                    symbols
+                        .iter()
+                        .map(|sym| {
+                            let name = match sym.name.as_deref() {
+                                Some(n) => strings.intern(n),
+                                None => strings.intern(&hex_addr(addr)),
+                            };
+                            let file = strings.intern(sym.file.as_deref().unwrap_or(""));
+                            (name, file, i64::from(sym.line.unwrap_or(0)))
+                        })
+                        .collect()
+                }
             };
             #[cfg(not(feature = "symbolicate"))]
-            let (name_idx, file_idx, line_no) = {
-                let nm = strings.intern(&hex_addr(addr));
-                (nm, 0u32, 0i64)
-            };
-
-            let function_id = next_function_id;
-            next_function_id += 1;
-            addr_to_func.insert(addr, function_id);
-
-            let mut func_buf: Vec<u8> = Vec::new();
-            write_uint64(&mut func_buf, 1, function_id);
-            write_int64(&mut func_buf, 2, name_idx as i64);
-            write_int64(&mut func_buf, 3, name_idx as i64);
-            write_int64(&mut func_buf, 4, file_idx as i64);
-            write_int64(&mut func_buf, 5, 0);
-            functions_buf.push(func_buf);
+            let lines: Vec<(u32, u32, i64)> = alloc::vec![(strings.intern(&hex_addr(addr)), 0, 0)];
 
             let location_id = next_location_id;
             next_location_id += 1;
             addr_to_loc.insert(addr, location_id);
 
-            let mut line_buf: Vec<u8> = Vec::new();
-            write_uint64(&mut line_buf, 1, function_id);
-            write_int64(&mut line_buf, 2, line_no);
-
             let mut loc_buf: Vec<u8> = Vec::new();
             write_uint64(&mut loc_buf, 1, location_id);
             write_uint64(&mut loc_buf, 2, 0);
             write_uint64(&mut loc_buf, 3, addr as u64);
-            write_bytes(&mut loc_buf, 4, &line_buf);
+            for (name_idx, file_idx, line_no) in lines {
+                let function_id = *name_file_to_func
+                    .entry((name_idx, file_idx))
+                    .or_insert_with(|| {
+                        let id = next_function_id;
+                        next_function_id += 1;
+                        let mut func_buf: Vec<u8> = Vec::new();
+                        write_uint64(&mut func_buf, 1, id);
+                        write_int64(&mut func_buf, 2, name_idx as i64);
+                        write_int64(&mut func_buf, 3, name_idx as i64);
+                        write_int64(&mut func_buf, 4, file_idx as i64);
+                        write_int64(&mut func_buf, 5, 0);
+                        functions_buf.push(func_buf);
+                        id
+                    });
+                let mut line_buf: Vec<u8> = Vec::new();
+                write_uint64(&mut line_buf, 1, function_id);
+                write_int64(&mut line_buf, 2, line_no);
+                write_bytes(&mut loc_buf, 4, &line_buf);
+            }
             locations_buf.push(loc_buf);
         }
     }
