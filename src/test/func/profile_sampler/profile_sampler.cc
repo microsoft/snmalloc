@@ -262,6 +262,11 @@ namespace
     const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
     BigPool pool;
     pool.init();
+#  if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+    // A transparent huge page would make a whole block resident on the
+    // first touch; this test counts base pages.
+    ::madvise(pool.base(), bytes, MADV_NOHUGEPAGE);
+#  endif
     check(
       resident_pages(pool.base(), bytes) == 0, "init touches no node pages");
 
