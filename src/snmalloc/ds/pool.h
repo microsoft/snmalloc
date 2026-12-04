@@ -9,9 +9,8 @@ namespace snmalloc
    * Pool of a particular type of object.
    *
    * This pool will never return objects to the OS.  It maintains a list of all
-   * objects ever allocated that can be iterated (not concurrency safe).  Pooled
-   * types can be acquired from the pool, and released back to the pool. This is
-   * concurrency safe.
+   * objects ever allocated that can be iterated.  Pooled types can be acquired
+   * from the pool, and released back to the pool. This is concurrency safe.
    *
    * This is used to bootstrap the allocation of allocators.
    */
@@ -210,7 +209,15 @@ namespace snmalloc
     static T* iterate(T* p = nullptr)
     {
       if (p == nullptr)
-        return get_state().list.unsafe_ptr();
+      {
+        // Read the head under the lock that `acquire` publishes it with.  A
+        // node's `list_next` never changes after that, so the rest of the
+        // walk needs no lock.
+        PoolState<T>& pool = get_state();
+        T* result;
+        with(pool.lock, [&]() { result = pool.list.unsafe_ptr(); });
+        return result;
+      }
 
       return p->list_next.unsafe_ptr();
     }

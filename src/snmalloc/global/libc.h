@@ -106,7 +106,7 @@ namespace snmalloc::libc
 
     size_t sz = alloc_size(ptr);
     // Keep the current allocation if the given size is in the same sizeclass.
-    if (sz == round_size(size))
+    if (sz == round_size(size) && !secondary_owns(ptr))
     {
       return ptr;
     }
