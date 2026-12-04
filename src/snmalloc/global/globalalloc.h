@@ -54,7 +54,9 @@ namespace snmalloc
       }
       else
       {
-        return !entry.is_owned() &&
+        // Backend-owned chunks belong to snmalloc's backend, never to a
+        // secondary allocator, and `is_owned()` asserts `!is_backend_owned()`.
+        return !entry.is_backend_owned() && !entry.is_owned() &&
           secondary::lookup<typename Config_::SecondaryAllocator>(
             p, start, size, 0);
       }
@@ -356,11 +358,14 @@ namespace snmalloc
     }
     else
     {
-      // Main-heap pointers never belong to the secondary allocator.
-      if (
-        p == nullptr ||
-        Config_::Backend::template get_metaentry<true>(address_cast(p))
-          .is_owned())
+      if (p == nullptr)
+        return false;
+      // Main-heap (frontend or backend) pointers never belong to the secondary
+      // allocator. Check `is_backend_owned()` first because `is_owned()`
+      // asserts `!is_backend_owned()`.
+      const auto& entry =
+        Config_::Backend::template get_metaentry<true>(address_cast(p));
+      if (entry.is_backend_owned() || entry.is_owned())
         return false;
       return Config_::SecondaryAllocator::owns(p);
     }

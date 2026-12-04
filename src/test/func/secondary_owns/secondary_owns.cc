@@ -65,5 +65,44 @@ int main()
     return 1;
   }
   snmalloc::libc::free(p);
+
+  // Freed main-heap chunks returned to the backend must neither trip the
+  // `!is_backend_owned()` assertion in `is_owned()` nor query the secondary
+  // allocator during external-pointer / remaining-bytes / ownership queries.
+  constexpr size_t count = snmalloc::MIN_CHUNK_SIZE;
+  void* allocs[count];
+  for (size_t i = 0; i < count; i++)
+    allocs[i] = snmalloc::alloc(snmalloc::MIN_CHUNK_BITS / 2);
+  for (size_t i = 1; i < count; i++)
+    snmalloc::dealloc(allocs[i]);
+
+  bool saw_backend_owned = false;
+  const size_t calls_before = CountingSecondary::owns_calls;
+  for (size_t i = 0; i < count; i++)
+  {
+    if (snmalloc::Config::Backend::template get_metaentry<true>(
+          snmalloc::address_cast(allocs[i]))
+          .is_backend_owned())
+      saw_backend_owned = true;
+    (void)snmalloc::external_pointer<snmalloc::Start>(allocs[i]);
+    (void)snmalloc::remaining_bytes(allocs[i]);
+    if (snmalloc::secondary_owns(allocs[i]))
+    {
+      std::cerr << "freed main-heap pointer reported as secondary-owned\n";
+      return 1;
+    }
+  }
+  if (!saw_backend_owned)
+  {
+    std::cerr << "expected at least one freed chunk to be backend-owned\n";
+    return 1;
+  }
+  if (CountingSecondary::owns_calls != calls_before)
+  {
+    std::cerr << "freed main-heap pointer reached the secondary allocator "
+              << (CountingSecondary::owns_calls - calls_before) << " times\n";
+    return 1;
+  }
+  snmalloc::dealloc(allocs[0]);
   return 0;
 }
