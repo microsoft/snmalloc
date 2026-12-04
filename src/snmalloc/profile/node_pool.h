@@ -69,7 +69,8 @@ namespace snmalloc::profile
     }
 
     /**
-     * Reserve storage and build the free-list. Idempotent and thread-safe.
+     * Reserve storage; `acquire()` constructs nodes on first use. Idempotent
+     * and thread-safe.
      */
     void init() noexcept
     {
