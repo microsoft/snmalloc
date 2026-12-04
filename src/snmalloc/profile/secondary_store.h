@@ -291,6 +291,16 @@ namespace snmalloc::profile
     template<class SizeAlign>
     SNMALLOC_FAST_PATH static void* allocate(SizeAlign&& getter)
     {
+      // Countdown sampling calls this on every allocation; keep only the
+      // pending check inline.
+      if (SNMALLOC_LIKELY(pending_secondary_sample.node == nullptr))
+        return nullptr;
+      return allocate_pending(getter);
+    }
+
+    template<class SizeAlign>
+    SNMALLOC_SLOW_PATH static void* allocate_pending(SizeAlign&& getter)
+    {
       SampledAlloc* sample = pending_secondary_sample.node;
       if (sample == nullptr)
         return nullptr;
