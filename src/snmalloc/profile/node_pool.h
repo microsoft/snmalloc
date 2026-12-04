@@ -128,7 +128,16 @@ namespace snmalloc::profile
       {
         const Head h = unpack_head(cur);
         if (h.idx == kNullIdx)
-          return acquire_fresh();
+        {
+          if (SampledAlloc* n = acquire_fresh())
+            return n;
+          // Fresh slots ran out; a node may have been released meanwhile.
+          cur = head_.load(std::memory_order_acquire);
+          if (unpack_head(cur).idx != kNullIdx)
+            continue;
+          drops_.fetch_add(1, std::memory_order_relaxed);
+          return nullptr;
+        }
         SampledAlloc* top = &nodes_[h.idx];
         SampledAlloc* nxt = top->pool_next.load(std::memory_order_relaxed);
         const uint32_t next_idx =
@@ -225,17 +234,14 @@ namespace snmalloc::profile
       return p;
     }
 
-    /// Construct the next never-used node, or count a drop.
+    /// Construct the next never-used node, or nullptr once all are used.
     SampledAlloc* acquire_fresh() noexcept
     {
       uint32_t i = fresh_.load(std::memory_order_relaxed);
       do
       {
         if (i == Capacity)
-        {
-          drops_.fetch_add(1, std::memory_order_relaxed);
           return nullptr;
-        }
       } while (!fresh_.compare_exchange_weak(
         i, i + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
       return mark_live(new (&nodes_[i]) SampledAlloc());
