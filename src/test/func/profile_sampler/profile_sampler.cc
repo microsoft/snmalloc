@@ -268,7 +268,7 @@ namespace
     SampledAlloc* a = pool.acquire();
     SampledAlloc* b = pool.acquire();
     check(a != nullptr && b != nullptr, "acquire from a fresh pool");
-    const size_t used_pages = (2 * sizeof(SampledAlloc) + page - 1) / page + 1;
+    const size_t used_pages = (2 * sizeof(SampledAlloc) + page - 1) / page;
     check(
       resident_pages(pool.base(), bytes) <= used_pages,
       "only the pages of acquired nodes are resident");
