@@ -805,6 +805,33 @@ namespace snmalloc
       freelist::Iter<>& fast_free_list,
       size_t size) noexcept(noexcept(Conts::failure(0)))
     {
+      // With refill sampling the refill makes non-tail calls. Inlined into
+      // malloc, the values live across them force callee-saved register
+      // saves on every allocation, so keep the body out of line.
+      if constexpr (profile::refill_sampling)
+        return small_refill_sampled<Conts, CheckInit>(
+          sizeclass, fast_free_list, size);
+      else
+        return small_refill_body<Conts, CheckInit>(
+          sizeclass, fast_free_list, size);
+    }
+
+    template<typename Conts, typename CheckInit>
+    SNMALLOC_SLOW_PATH void* small_refill_sampled(
+      smallsizeclass_t sizeclass,
+      freelist::Iter<>& fast_free_list,
+      size_t size) noexcept(noexcept(Conts::failure(0)))
+    {
+      return small_refill_body<Conts, CheckInit>(
+        sizeclass, fast_free_list, size);
+    }
+
+    template<typename Conts, typename CheckInit>
+    SNMALLOC_FAST_PATH void* small_refill_body(
+      smallsizeclass_t sizeclass,
+      freelist::Iter<>& fast_free_list,
+      size_t size) noexcept(noexcept(Conts::failure(0)))
+    {
       profile::prepare_refill_sample<Config>(
         sizeclass, sizeclass_to_size(sizeclass), size);
       void* result = Config::SecondaryAllocator::allocate(
