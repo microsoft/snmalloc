@@ -233,7 +233,7 @@ namespace
   }
 
 #if !defined(_WIN32)
-  // Resident pages in [base, base + bytes).
+  // Resident pages in [base, base + bytes), or SIZE_MAX if mincore fails.
   size_t resident_pages(void* base, size_t bytes)
   {
     const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
@@ -244,7 +244,7 @@ namespace
     std::vector<char> v(pages);
 #  endif
     if (::mincore(base, bytes, v.data()) != 0)
-      return pages;
+      return SIZE_MAX;
     size_t n = 0;
     for (auto c : v)
       n += (c & 1) != 0;
@@ -267,16 +267,21 @@ namespace
     // first touch; this test counts base pages.
     ::madvise(pool.base(), bytes, MADV_NOHUGEPAGE);
 #  endif
-    check(
-      resident_pages(pool.base(), bytes) == 0, "init touches no node pages");
+    const bool can_query = resident_pages(pool.base(), bytes) != SIZE_MAX;
+    if (can_query)
+      check(
+        resident_pages(pool.base(), bytes) == 0, "init touches no node pages");
+    else
+      std::cout << "  SKIP: mincore unavailable, residency not checked\n";
 
     SampledAlloc* a = pool.acquire();
     SampledAlloc* b = pool.acquire();
     check(a != nullptr && b != nullptr, "acquire from a fresh pool");
     const size_t used_pages = (2 * sizeof(SampledAlloc) + page - 1) / page;
-    check(
-      resident_pages(pool.base(), bytes) <= used_pages,
-      "only the pages of acquired nodes are resident");
+    if (can_query)
+      check(
+        resident_pages(pool.base(), bytes) <= used_pages,
+        "only the pages of acquired nodes are resident");
 
     pool.release(a);
     SampledAlloc* reused = pool.acquire();
