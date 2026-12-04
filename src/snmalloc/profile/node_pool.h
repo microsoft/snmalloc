@@ -41,9 +41,8 @@ namespace snmalloc::profile
   template<size_t Capacity = SNMALLOC_PROFILE_POOL_CAPACITY>
   class NodePool
   {
-    // A fork between reserving a fresh slot and constructing it leaves the
-    // child destroying an unconstructed node, which is fine only if the
-    // destructor does nothing.
+    // Teardown unmaps without running destructors, so a slot reserved but
+    // not yet constructed (for example across a fork) needs no special case.
     static_assert(std::is_trivially_destructible_v<SampledAlloc>);
 
     static_assert(
@@ -213,9 +212,6 @@ namespace snmalloc::profile
     {
       if (nodes_ == nullptr)
         return;
-      const uint32_t used = fresh_.load(std::memory_order_acquire);
-      for (uint32_t i = 0; i < used; ++i)
-        nodes_[i].~SampledAlloc();
       os::unmap(nodes_, Capacity * sizeof(SampledAlloc));
       nodes_ = nullptr;
       initialized_.store(false, std::memory_order_release);
