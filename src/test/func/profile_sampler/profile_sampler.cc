@@ -274,8 +274,9 @@ namespace
       "only the pages of acquired nodes are resident");
 
     pool.release(a);
-    check(pool.acquire() == a, "released nodes are reused before fresh ones");
-    pool.release(a);
+    SampledAlloc* reused = pool.acquire();
+    check(reused == a, "released nodes are reused before fresh ones");
+    pool.release(reused);
     pool.release(b);
 
     size_t total = 0;
