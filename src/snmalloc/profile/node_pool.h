@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 #ifndef SNMALLOC_PROFILE_POOL_CAPACITY
 #  define SNMALLOC_PROFILE_POOL_CAPACITY 16384
@@ -40,6 +41,11 @@ namespace snmalloc::profile
   template<size_t Capacity = SNMALLOC_PROFILE_POOL_CAPACITY>
   class NodePool
   {
+    // A fork between reserving a fresh slot and constructing it leaves the
+    // child destroying an unconstructed node, which is fine only if the
+    // destructor does nothing.
+    static_assert(std::is_trivially_destructible_v<SampledAlloc>);
+
     static_assert(
       Capacity > 0 && Capacity < (1u << 31),
       "Capacity must fit in 31 bits (one bit reserved as null sentinel)");
@@ -109,13 +115,12 @@ namespace snmalloc::profile
     SNMALLOC_FAST_PATH SampledAlloc* acquire() noexcept
     {
       if (SNMALLOC_UNLIKELY(!initialized_.load(std::memory_order_acquire)))
-      {
         init();
-        if (SNMALLOC_UNLIKELY(nodes_ == nullptr))
-        {
-          drops_.fetch_add(1, std::memory_order_relaxed);
-          return nullptr;
-        }
+      // Null after a failed map: every acquire then counts a drop.
+      if (SNMALLOC_UNLIKELY(nodes_ == nullptr))
+      {
+        drops_.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
       }
 
       flush_limbo();
