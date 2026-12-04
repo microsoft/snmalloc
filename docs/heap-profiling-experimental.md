@@ -142,36 +142,45 @@ with the design order rotated each round. Values are mean ± 95% CI
 compiled out. Sampling interval 512 KiB unless stated.
 
 Instructions per operation (hardware counter) and batch latency, where a
-batch is 64 allocations then 64 frees:
+batch is 64 allocations then 64 frees. Profiling builds keep frame pointers
+for stack walks, so the table also shows profiling compiled out with frame
+pointers kept; that alone costs about 1 instruction per malloc and per free.
 
 | design | 32 B malloc | 32 B free | 32 B p99 | 32 B p99.9 | 4 KiB p99 | 4 KiB p99.9 |
 |---|---|---|---|---|---|---|
-| compiled out | 52.9 ± 0.0 | 43.5 ± 0.0 | 292 ± 20 ns | 384 ± 42 ns | 5.1 ± 0.9 µs | 15 ± 13 µs |
-| countdown, main heap | +34.4 ± 0.2 | +28.1 ± 0.0 | 504 ± 104 ns | 717 ± 173 ns | 11.2 ± 1.1 µs | 38 ± 16 µs |
-| refill, main heap | +13.5 ± 0.1 | +31.1 ± 0.0 | 421 ± 22 ns | 729 ± 321 ns | 12.2 ± 3.7 µs | 58 ± 69 µs |
-| countdown, secondary | +83.5 ± 0.1 | +1.0 ± 0.0 | 525 ± 38 ns | 738 ± 154 ns | 5.5 ± 1.6 µs | 46 ± 85 µs |
-| refill, secondary | +15.6 ± 0.1 | +4.0 ± 0.0 | 375 ± 0 ns | 538 ± 22 ns | 4.9 ± 0.3 µs | 8.3 ± 0.7 µs |
+| compiled out | 52.9 ± 0.0 | 43.5 ± 0.0 | 346 ± 74 ns | 471 ± 129 ns | 6.5 ± 1.2 µs | 38 ± 21 µs |
+| compiled out, frame pointers | +1.1 ± 0.0 | +1.0 ± 0.0 | 325 ± 56 ns | 467 ± 134 ns | 5.5 ± 0.9 µs | 17 ± 8 µs |
+| countdown, main heap | +34.1 ± 0.0 | +28.1 ± 0.0 | 450 ± 12 ns | 625 ± 99 ns | 11.6 ± 2.6 µs | 34 ± 27 µs |
+| refill, main heap | +3.2 ± 0.1 | +31.1 ± 0.0 | 375 ± 0 ns | 608 ± 66 ns | 11.2 ± 1.2 µs | 36 ± 22 µs |
+| countdown, secondary | +80.1 ± 0.0 | +1.0 ± 0.0 | 671 ± 207 ns | 1188 ± 647 ns | 5.8 ± 1.0 µs | 20 ± 13 µs |
+| refill, secondary | +2.3 ± 0.0 | +4.0 ± 0.0 | 333 ± 0 ns | 579 ± 70 ns | 5.4 ± 0.8 µs | 16 ± 9 µs |
 
 - Keeping samples on the main heap adds about 30 instructions to every
   free, because the free path has to check for a sample. Secondary storage
   removes that check.
-- Most of refill's extra malloc instructions are register saves, not
-  sampling work: the inlined refill path makes the compiler save five more
-  register pairs on entry (26 instructions to the first return without
-  profiling, 37 with refill and 40 with refill + secondary).
+- With refill sampling the refill makes ordinary calls. Inlined into malloc,
+  that made the compiler save five more register pairs on every entry, so
+  the refill body is kept out of line when refill sampling is on. The malloc
+  fast path is 26 instructions to the first return without profiling and 27
+  with refill (the extra one is the frame pointer).
+- Countdown sampling still pays a thread-local countdown call on every
+  malloc. Moving the secondary allocation out of line shrank its malloc code
+  from 221 to 52 instructions to the first return, but saved only about 3
+  instructions per call.
 - The cost changes by at most 8 instructions as the interval goes from
   4 MiB down to 64 KiB. At 4 KiB (about 8 samples per 1000 allocations)
-  refill + secondary costs +70 per malloc and +37 per free.
+  refill + secondary costs +58 per malloc and +37 per free.
 
 Criterion throughput, ns per allocation (sampling active):
 
 | design | 32 B batch | 32 B immediate free | mixed sizes | 4 KiB batch |
 |---|---|---|---|---|
-| compiled out | 3.50 ± 0.02 | 3.10 ± 0.02 | 9.75 ± 0.80 | 54.7 ± 0.8 |
-| countdown, main heap | 5.32 ± 0.06 | 5.01 ± 0.06 | 11.76 ± 0.13 | 70.9 ± 1.5 |
-| refill, main heap | 4.85 ± 0.06 | 4.68 ± 0.05 | 13.28 ± 0.17 | 73.5 ± 4.8 |
-| countdown, secondary | 6.75 ± 0.50 | 6.05 ± 0.29 | 13.44 ± 0.20 | 58.1 ± 1.8 |
-| refill, secondary | 4.48 ± 0.05 | 3.92 ± 0.04 | 13.28 ± 0.07 | 58.1 ± 1.5 |
+| compiled out | 3.61 ± 0.13 | 3.15 ± 0.06 | 9.60 ± 0.08 | 56.4 ± 2.2 |
+| compiled out, frame pointers | 3.64 ± 0.16 | 3.14 ± 0.05 | 9.59 ± 0.33 | 58.6 ± 3.7 |
+| countdown, main heap | 5.44 ± 0.17 | 5.27 ± 0.21 | 12.21 ± 0.65 | 75.2 ± 5.2 |
+| refill, main heap | 4.46 ± 0.12 | 4.19 ± 0.19 | 13.00 ± 0.09 | 73.4 ± 3.9 |
+| countdown, secondary | 6.40 ± 0.09 | 5.91 ± 0.02 | 13.02 ± 0.04 | 58.0 ± 0.5 |
+| refill, secondary | 3.74 ± 0.12 | 3.24 ± 0.14 | 12.85 ± 0.34 | 58.9 ± 1.9 |
 
 Mixed sizes run 16 B to 16 KiB, about one sample per 64-allocation batch,
 so they show the cost of taking samples rather than of the fast path.
@@ -181,14 +190,16 @@ Peak footprint with 200,000 live 64 B objects (12.2 MiB of data):
 | design | 512 KiB interval | 4 KiB interval |
 |---|---|---|
 | compiled out | 15.0 MiB | – |
-| countdown, main heap | 21.4 MiB | 33.0 MiB |
-| refill, main heap | 21.4 MiB | 33.3 MiB |
-| countdown, secondary | 21.4 MiB | 69.2 MiB |
-| refill, secondary | 21.5 MiB | 67.3 MiB |
+| countdown, main heap | 15.4 MiB | 28.2 MiB |
+| refill, main heap | 15.4 MiB | 28.3 MiB |
+| countdown, secondary | 15.5 MiB | 64.3 MiB |
+| refill, secondary | 15.5 MiB | 63.1 MiB |
 
-- Most of the fixed +6.4 MiB in every profiling build is the 6 MiB
-  sample-node pool (16,384 nodes of 384 B), which is set up in full on
-  first use.
+- The sample-node pool reserves room for 16,384 nodes of 384 B (6 MiB) but
+  touches pages only as nodes are first used, so profiling costs about
+  0.5 MiB at the default interval.
 - Secondary storage maps a page-rounded block per live sample (16 KiB pages
   on this machine), so at a 4 KiB interval it costs about 35 MiB more than
-  the main heap. A packed store would remove most of that.
+  the main heap. At the default interval that is about 24 live samples, or
+  0.4 MiB. tcmalloc also gives each sampled object its own page, so packing
+  samples is left until an aggressive interval needs it.
