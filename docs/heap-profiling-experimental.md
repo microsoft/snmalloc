@@ -127,11 +127,68 @@ the profiling and combined builds. CI runs the profiling build's profile
 tests under TSan and ASan.
 
 The secondary allocator gives each live sample its own page-rounded OS
-mapping. Lookups are a binary search over an address-sorted index, and a
-pointer outside the live address range is rejected without taking the lock.
+mapping. Lookups are a binary search over an address-sorted index. A
+per-1 MiB live-block count filter rejects most other pointers without taking
+the lock.
 Up to 16 freed mappings (1 MiB) are kept for reuse; the rest are unmapped.
 
-Throughput, tail latency, and memory are measured with
-`snmalloc-rs/benches/profile_bench.rs` and `profile_latency.rs`, one variant
-per process. Results will be added here once they are re-run on the fixed
-build.
+### Benchmark results
+
+Measured with `snmalloc-rs/benches/profile_latency.rs` and
+`profile_bench.rs` on an Apple M4 Pro (macOS 26.7, rustc 1.99.1), single
+thread, release builds. Every measurement is a fresh process; 10 rounds,
+with the design order rotated each round. Values are mean ± 95% CI
+(Student t) across rounds. The baseline is this branch with profiling
+compiled out. Sampling interval 512 KiB unless stated.
+
+Instructions per operation (hardware counter) and batch latency, where a
+batch is 64 allocations then 64 frees:
+
+| design | 32 B malloc | 32 B free | 32 B p99 | 32 B p99.9 | 4 KiB p99 | 4 KiB p99.9 |
+|---|---|---|---|---|---|---|
+| compiled out | 52.9 ± 0.0 | 43.5 ± 0.0 | 292 ± 20 ns | 384 ± 42 ns | 5.1 ± 0.9 µs | 15 ± 13 µs |
+| countdown, main heap | +34.4 ± 0.2 | +28.1 ± 0.0 | 504 ± 104 ns | 717 ± 173 ns | 11.2 ± 1.1 µs | 38 ± 16 µs |
+| refill, main heap | +13.5 ± 0.1 | +31.1 ± 0.0 | 421 ± 22 ns | 729 ± 321 ns | 12.2 ± 3.7 µs | 58 ± 69 µs |
+| countdown, secondary | +83.5 ± 0.1 | +1.0 ± 0.0 | 525 ± 38 ns | 738 ± 154 ns | 5.5 ± 1.6 µs | 46 ± 85 µs |
+| refill, secondary | +15.6 ± 0.1 | +4.0 ± 0.0 | 375 ± 0 ns | 538 ± 22 ns | 4.9 ± 0.3 µs | 8.3 ± 0.7 µs |
+
+- Keeping samples on the main heap adds about 30 instructions to every
+  free, because the free path has to check for a sample. Secondary storage
+  removes that check.
+- Most of refill's extra malloc instructions are register saves, not
+  sampling work: the inlined refill path makes the compiler save five more
+  register pairs on entry (26 instructions to the first return without
+  profiling, 37 with refill and 40 with refill + secondary).
+- The cost changes by at most 8 instructions as the interval goes from
+  4 MiB down to 64 KiB. At 4 KiB (about 8 samples per 1000 allocations)
+  refill + secondary costs +70 per malloc and +37 per free.
+
+Criterion throughput, ns per allocation (sampling active):
+
+| design | 32 B batch | 32 B immediate free | mixed sizes | 4 KiB batch |
+|---|---|---|---|---|
+| compiled out | 3.50 ± 0.02 | 3.10 ± 0.02 | 9.75 ± 0.80 | 54.7 ± 0.8 |
+| countdown, main heap | 5.32 ± 0.06 | 5.01 ± 0.06 | 11.76 ± 0.13 | 70.9 ± 1.5 |
+| refill, main heap | 4.85 ± 0.06 | 4.68 ± 0.05 | 13.28 ± 0.17 | 73.5 ± 4.8 |
+| countdown, secondary | 6.75 ± 0.50 | 6.05 ± 0.29 | 13.44 ± 0.20 | 58.1 ± 1.8 |
+| refill, secondary | 4.48 ± 0.05 | 3.92 ± 0.04 | 13.28 ± 0.07 | 58.1 ± 1.5 |
+
+Mixed sizes run 16 B to 16 KiB, about one sample per 64-allocation batch,
+so they show the cost of taking samples rather than of the fast path.
+
+Peak footprint with 200,000 live 64 B objects (12.2 MiB of data):
+
+| design | 512 KiB interval | 4 KiB interval |
+|---|---|---|
+| compiled out | 15.0 MiB | – |
+| countdown, main heap | 21.4 MiB | 33.0 MiB |
+| refill, main heap | 21.4 MiB | 33.3 MiB |
+| countdown, secondary | 21.4 MiB | 69.2 MiB |
+| refill, secondary | 21.5 MiB | 67.3 MiB |
+
+- Most of the fixed +6.4 MiB in every profiling build is the 6 MiB
+  sample-node pool (16,384 nodes of 384 B), which is set up in full on
+  first use.
+- Secondary storage maps a page-rounded block per live sample (16 KiB pages
+  on this machine), so at a 4 KiB interval it costs about 35 MiB more than
+  the main heap. A packed store would remove most of that.
