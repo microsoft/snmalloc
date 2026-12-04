@@ -40,7 +40,8 @@ extern "C" SNMALLOC_EXPORT void* SNMALLOC_NAME_MANGLE(rust_realloc)(
          aligned_new_size = aligned_size(alignment, new_size);
   if (
     size_to_sizeclass_full(aligned_old_size).raw() ==
-    size_to_sizeclass_full(aligned_new_size).raw())
+      size_to_sizeclass_full(aligned_new_size).raw() &&
+    !secondary_owns(ptr))
     return ptr;
   void* p = alloc(aligned_new_size);
   if (p)

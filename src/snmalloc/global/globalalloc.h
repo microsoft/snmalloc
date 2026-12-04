@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../mem/mem.h"
+#include "../mem/secondary/optional.h"
 #include "threadalloc.h"
 
 namespace snmalloc
@@ -31,6 +32,34 @@ namespace snmalloc
 
     AllocPool<Config_>::restore(first, last);
   }
+
+  namespace detail
+  {
+    /**
+     * If a secondary allocator that tracks object bounds owns `p`, set
+     * `start` and `size` to its object. Main-heap pointers return false
+     * after one pagemap read.
+     */
+    template<SNMALLOC_CONCEPT(IsConfig) Config_>
+    SNMALLOC_FAST_PATH_INLINE bool secondary_object(
+      address_t p,
+      const typename Config_::PagemapEntry& entry,
+      address_t& start,
+      size_t& size)
+    {
+      if constexpr (Config_::SecondaryAllocator::pass_through)
+      {
+        UNUSED(p, entry, start, size);
+        return false;
+      }
+      else
+      {
+        return !entry.is_owned() &&
+          secondary::lookup<typename Config_::SecondaryAllocator>(
+            p, start, size, 0);
+      }
+    }
+  } // namespace detail
 
   /**
     If you pass a pointer to a bool, then it returns whether all the
@@ -84,11 +113,18 @@ namespace snmalloc
       }
     }
 
+    const bool secondary_okay =
+      secondary::debug_is_empty<typename Config_::SecondaryAllocator>(0);
+    okay = okay && secondary_okay;
+
     if (result != nullptr)
     {
       *result = okay;
       return;
     }
+
+    if (!secondary_okay)
+      error("debug_check_empty: secondary allocator still has live objects");
 
     // Redo check so abort is on allocator with allocation left.
     if (!okay)
@@ -138,6 +174,10 @@ namespace snmalloc
   size_t SNMALLOC_FAST_PATH_INLINE remaining_bytes(address_t p)
   {
     const auto& entry = Config_::Backend::template get_metaentry<true>(p);
+    address_t start;
+    size_t size;
+    if (detail::secondary_object<Config_>(p, entry, start, size))
+      return start + size - p;
 
     auto sizeclass = entry.get_sizeclass();
     return snmalloc::remaining_bytes(sizeclass, p);
@@ -159,6 +199,10 @@ namespace snmalloc
   static inline size_t index_in_object(address_t p)
   {
     const auto& entry = Config_::Backend::template get_metaentry<true>(p);
+    address_t start;
+    size_t size;
+    if (detail::secondary_object<Config_>(p, entry, start, size))
+      return p - start;
 
     auto sizeclass = entry.get_sizeclass();
     return snmalloc::index_in_object(sizeclass, p);
@@ -303,14 +347,34 @@ namespace snmalloc
   }
 
   template<SNMALLOC_CONCEPT(IsConfig) Config_ = Config>
+  SNMALLOC_FAST_PATH_INLINE bool secondary_owns(const void* p)
+  {
+    if constexpr (Config_::SecondaryAllocator::pass_through)
+    {
+      UNUSED(p);
+      return false;
+    }
+    else
+    {
+      // Main-heap pointers never belong to the secondary allocator.
+      if (
+        p == nullptr ||
+        Config_::Backend::template get_metaentry<true>(address_cast(p))
+          .is_owned())
+        return false;
+      return Config_::SecondaryAllocator::owns(p);
+    }
+  }
+
+  template<SNMALLOC_CONCEPT(IsConfig) Config_ = Config>
   SNMALLOC_FAST_PATH_INLINE size_t alloc_size(const void* p_raw)
   {
     const auto& entry = Config_::Backend::get_metaentry(address_cast(p_raw));
 
     if (SNMALLOC_UNLIKELY(
-          !Config::SecondaryAllocator::pass_through && !entry.is_owned() &&
+          !Config_::SecondaryAllocator::pass_through && !entry.is_owned() &&
           p_raw != nullptr))
-      return Config::SecondaryAllocator::alloc_size(p_raw);
+      return Config_::SecondaryAllocator::alloc_size(p_raw);
     // TODO What's the domestication policy here?  At the moment we just
     // probe the pagemap with the raw address, without checks.  There could
     // be implicit domestication through the `Config::Pagemap` or
