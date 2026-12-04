@@ -6,9 +6,11 @@
 // VirtualAlloc). It must never come from snmalloc itself: the profiler runs
 // inside the allocator's own alloc path.
 //
-// The free-list is a Treiber stack whose 64-bit head packs a node index and
-// an ABA tag. When the pool is empty `acquire()` returns nullptr and counts a
-// drop, and the caller skips the sample.
+// Nodes are handed out from a bump index on first use, so only the pages of
+// nodes actually used are touched. Released nodes go on a Treiber stack whose
+// 64-bit head packs a node index and an ABA tag, and are reused first. When
+// both are exhausted `acquire()` returns nullptr and counts a drop, and the
+// caller skips the sample.
 
 #pragma once
 
@@ -76,7 +78,7 @@ namespace snmalloc::profile
       {
         while (!initialized_.load(std::memory_order_acquire))
         {
-          // Spin: init is O(Capacity) and happens once per process.
+          // Spin: init is one map call and happens once per process.
         }
         return;
       }
@@ -92,17 +94,8 @@ namespace snmalloc::profile
         return;
       }
       nodes_ = static_cast<SampledAlloc*>(base);
-
-      // Construct the nodes and chain them into the free-list.
-      for (uint32_t i = 0; i < Capacity; ++i)
-      {
-        new (&nodes_[i]) SampledAlloc();
-        nodes_[i].pool_next.store(
-          (i + 1 == Capacity) ? nullptr : &nodes_[i + 1],
-          std::memory_order_relaxed);
-      }
-
-      head_.store(pack_head(0, 0), std::memory_order_release);
+      fresh_.store(0, std::memory_order_relaxed);
+      head_.store(pack_head(kNullIdx, 0), std::memory_order_release);
       initialized_.store(true, std::memory_order_release);
     }
 
@@ -131,10 +124,7 @@ namespace snmalloc::profile
       {
         const Head h = unpack_head(cur);
         if (h.idx == kNullIdx)
-        {
-          drops_.fetch_add(1, std::memory_order_relaxed);
-          return nullptr;
-        }
+          return acquire_fresh();
         SampledAlloc* top = &nodes_[h.idx];
         SampledAlloc* nxt = top->pool_next.load(std::memory_order_relaxed);
         const uint32_t next_idx =
@@ -146,10 +136,7 @@ namespace snmalloc::profile
               std::memory_order_acquire))
         {
           top->reset_for_acquire();
-          top->alloc_seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-          top->state.store(
-            static_cast<uint8_t>(NodeState::Live), std::memory_order_relaxed);
-          return top;
+          return mark_live(top);
         }
       }
     }
@@ -221,7 +208,8 @@ namespace snmalloc::profile
     {
       if (nodes_ == nullptr)
         return;
-      for (uint32_t i = 0; i < Capacity; ++i)
+      const uint32_t used = fresh_.load(std::memory_order_acquire);
+      for (uint32_t i = 0; i < used; ++i)
         nodes_[i].~SampledAlloc();
       os::unmap(nodes_, Capacity * sizeof(SampledAlloc));
       nodes_ = nullptr;
@@ -234,6 +222,30 @@ namespace snmalloc::profile
     {
       static std::atomic<NodePool*> p{nullptr};
       return p;
+    }
+
+    /// Construct the next never-used node, or count a drop.
+    SampledAlloc* acquire_fresh() noexcept
+    {
+      uint32_t i = fresh_.load(std::memory_order_relaxed);
+      do
+      {
+        if (i == Capacity)
+        {
+          drops_.fetch_add(1, std::memory_order_relaxed);
+          return nullptr;
+        }
+      } while (!fresh_.compare_exchange_weak(
+        i, i + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
+      return mark_live(new (&nodes_[i]) SampledAlloc());
+    }
+
+    SampledAlloc* mark_live(SampledAlloc* n) noexcept
+    {
+      n->alloc_seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
+      n->state.store(
+        static_cast<uint8_t>(NodeState::Live), std::memory_order_relaxed);
+      return n;
     }
 
     void push_limbo(SampledAlloc* n) noexcept
@@ -302,6 +314,7 @@ namespace snmalloc::profile
     alignas(kCacheLineSize) std::atomic<SampledAlloc*> limbo_{nullptr};
     std::atomic_flag reclaim_lock_ = ATOMIC_FLAG_INIT;
     std::atomic<uint64_t> seq_{0};
+    std::atomic<uint32_t> fresh_{0};
     std::atomic<bool> initialized_{false};
     std::atomic<bool> initializing_{false};
   };

@@ -7,6 +7,7 @@
 //   - First-sample bootstrap unbiasedness
 //   - Reentrancy guard short-circuits record_alloc
 //   - NodePool acquire/release + exhaustion + drop counter
+//   - NodePool touches only the pages of nodes it has handed out
 //   - SampledList single-threaded push/remove/snapshot
 //   - SampledList multi-threaded push/remove (UAF-clean per-thread isolation)
 //   - End-to-end: sampler fires, list contains node with captured stack
@@ -27,6 +28,10 @@
 #include <test/snmalloc_testlib.h>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#  include <sys/mman.h>
+#  include <unistd.h>
+#endif
 
 using snmalloc::profile::NodePool;
 using snmalloc::profile::NodeState;
@@ -226,6 +231,59 @@ namespace
       ++reacquired;
     check(reacquired == 32, "all nodes reusable after release");
   }
+
+#if !defined(_WIN32)
+  // Resident pages in [base, base + bytes).
+  size_t resident_pages(void* base, size_t bytes)
+  {
+    const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+    const size_t pages = (bytes + page - 1) / page;
+#  if defined(__linux__)
+    std::vector<unsigned char> v(pages);
+#  else
+    std::vector<char> v(pages);
+#  endif
+    if (::mincore(base, bytes, v.data()) != 0)
+      return pages;
+    size_t n = 0;
+    for (auto c : v)
+      n += (c & 1) != 0;
+    return n;
+  }
+
+  // -------------------------------------------------------------------------
+  // Test: the pool's footprint grows with the nodes used, not its capacity.
+  // -------------------------------------------------------------------------
+  void test_node_pool_lazy()
+  {
+    std::cout << "test_node_pool_lazy\n";
+    using BigPool = NodePool<4096>;
+    const size_t bytes = BigPool::capacity() * sizeof(SampledAlloc);
+    const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+    BigPool pool;
+    pool.init();
+    check(
+      resident_pages(pool.base(), bytes) == 0, "init touches no node pages");
+
+    SampledAlloc* a = pool.acquire();
+    SampledAlloc* b = pool.acquire();
+    check(a != nullptr && b != nullptr, "acquire from a fresh pool");
+    const size_t used_pages = (2 * sizeof(SampledAlloc) + page - 1) / page + 1;
+    check(
+      resident_pages(pool.base(), bytes) <= used_pages,
+      "only the pages of acquired nodes are resident");
+
+    pool.release(a);
+    check(pool.acquire() == a, "released nodes are reused before fresh ones");
+    pool.release(a);
+    pool.release(b);
+
+    size_t total = 0;
+    while (pool.acquire() != nullptr)
+      ++total;
+    check(total == BigPool::capacity(), "every node is reachable");
+  }
+#endif
 
   // -------------------------------------------------------------------------
   // Test: SampledList push/remove/snapshot (single threaded).
@@ -604,6 +662,9 @@ int main(int argc, char** argv)
   std::cout << "[profile_sampler]\n";
 
   test_node_pool_basic();
+#if !defined(_WIN32)
+  test_node_pool_lazy();
+#endif
   test_reentrancy_guard();
   test_sampled_list_single_threaded();
   test_sampled_list_concurrent_push();
