@@ -77,8 +77,7 @@ impl BuildConfig {
         let cargo_debug = env::var("DEBUG").map(|v| v == "true").unwrap_or(false);
         let debug = feature_debug || cargo_debug;
         let source_root =
-            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"))
-                .join("upstream");
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"));
 
         #[cfg(feature = "build_cc")]
         let builder = cc::Build::new();
