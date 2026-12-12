@@ -638,9 +638,6 @@ fn configure_linking(config: &BuildConfig) {
             println!("cargo:rustc-link-lib=rt");
             println!("cargo:rustc-link-lib=dl");
             println!("cargo:rustc-link-lib=m");
-            
-            // Force rust-lld
-            println!("cargo:rustc-link-arg=-fuse-ld=lld");
 
             if cfg!(feature = "usecxx17") && !config.is_clang_msys() {
                 println!("cargo:rustc-link-lib=gcc");
