@@ -763,7 +763,7 @@ namespace snmalloc
     }
 
     template<typename Conts, typename CheckInit>
-    SNMALLOC_FAST_PATH void* small_refill(
+    SNMALLOC_SLOW_PATH void* small_refill(
       smallsizeclass_t sizeclass,
       freelist::Iter<>& fast_free_list,
       size_t size) noexcept(noexcept(Conts::failure(0)))
@@ -1306,7 +1306,7 @@ namespace snmalloc
     }
 
     template<typename CheckInit>
-    SNMALLOC_FAST_PATH void dealloc_remote(
+    SNMALLOC_SLOW_PATH void dealloc_remote(
       const PagemapEntry& entry, capptr::Alloc<void> p_tame) noexcept
     {
       if (SNMALLOC_LIKELY(entry.is_owned()))
