@@ -13,7 +13,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-snmalloc-sys = { version = "0.7.6", path = "snmalloc-sys", default-features = false }
+snmalloc-sys = { version = "0.7.6", path = "..", default-features = false }
 
 [features]
 default = ["snmalloc-sys/build_cmake", "snmalloc-sys/usewait-on-address"]

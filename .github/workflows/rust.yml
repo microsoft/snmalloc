@@ -58,6 +58,11 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      env:
+        # Exercise the checkout layout used by Cargo on Windows without symlink support.
+        GIT_CONFIG_COUNT: ${{ runner.os == 'Windows' && '1' || '0' }}
+        GIT_CONFIG_KEY_0: core.symlinks
+        GIT_CONFIG_VALUE_0: "false"
     - name: Select Rust toolchain
       run: rustup override set ${{ matrix.rust }}
     - name: update dependency

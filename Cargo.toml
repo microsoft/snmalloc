@@ -1,3 +1,60 @@
 [workspace]
 resolver = "2"
-members = ["snmalloc-rs", "snmalloc-rs/snmalloc-sys", "snmalloc-rs/xtask"]
+members = ["snmalloc-rs", "snmalloc-rs/xtask"]
+default-members = [".", "snmalloc-rs", "snmalloc-rs/xtask"]
+
+[package]
+name = "snmalloc-sys"
+version = "0.7.6"
+authors = ["schrodingerzhu <i@zhuyi.fan>"]
+edition = "2021"
+license = "MIT"
+description = "rust raw bindings of snmalloc."
+keywords = ["snmalloc", "allocator"]
+categories = ["memory-management", "api-bindings"]
+homepage = "https://github.com/microsoft/snmalloc"
+repository = "https://github.com/microsoft/snmalloc"
+build = "snmalloc-sys/build.rs"
+autoexamples = false
+readme = false
+# Keep the native sources at the same paths in the checkout and the published crate.
+include = [
+    "/CMakeLists.txt",
+    "/LICENSE",
+    "/fuzzing/**",
+    "/snmalloc-sys/build.rs",
+    "/snmalloc-sys/src/**",
+    "/src/**",
+]
+
+[lib]
+path = "snmalloc-sys/src/lib.rs"
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[build-dependencies]
+cc = { version = "1.0.74", optional = true }
+cmake = { version = "0.1", optional = true }
+
+[features]
+default = ["build_cmake", "usewait-on-address"]
+build_cc = ["cc"]
+build_cmake = ["cmake"]
+qemu = []
+debug = []
+android-lld = []
+native-cpu = []
+local_dynamic_tls = []
+win8compat = []
+usecxx17 = []
+check = []
+lto = []
+notls = []
+stats = []
+usewait-on-address = []
+libc-api = []
+tracing = []
+fuzzing = []
+vendored-stl = []
+check-loads = []
+pageid = []
+gwp-asan = []
