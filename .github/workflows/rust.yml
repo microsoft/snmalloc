@@ -71,6 +71,35 @@ jobs:
     - name: Run tests
       run: cargo test ${{ matrix.release.flag }} --all ${{ matrix.features.args }}
 
+  # rustc does not supply an lld to gcc on aarch64, so this job catches a link
+  # argument that assumes one. An lld on the runner image would hide that, so
+  # make sure cc cannot reach one before building.
+  linux-aarch64-no-lld:
+    runs-on: ubuntu-24.04-arm
+    name: ubuntu-24.04-arm-stable (no lld)
+    defaults:
+      run:
+        shell: bash
+        working-directory:
+          ./snmalloc-rs
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Select Rust toolchain
+      run: rustup override set stable
+    - name: update dependency
+      run: sudo apt-get update -y && sudo apt-get --reinstall install -y libc6-dev
+    - name: Make sure cc cannot link with lld
+      run: |
+        sudo rm -f /usr/bin/ld.lld /usr/local/bin/ld.lld
+        if echo 'int main(void) { return 0; }' |
+          cc -fuse-ld=lld -x c - -o "${RUNNER_TEMP}/lld-probe"; then
+          echo "::error::cc can still link with lld"
+          exit 1
+        fi
+    - name: Run tests
+      run: cargo test --all
+
   allocator-api-compatibility:
     runs-on: ubuntu-latest
     strategy:
