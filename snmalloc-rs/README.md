@@ -25,7 +25,10 @@ There are the following features defined in this crate:
 - `check`: Enable extra checks to improve security, see upstream [security docs](https://github.com/microsoft/snmalloc/tree/main/docs/security).
   Note that the `memcpy` protection is not enabled in Rust.
 - `win8compat`: Improve compatibility for old Windows platforms (removing usages of `VirtualAlloc2` and other new APIs)
-- `lto`: Links with InterProceduralOptimization/LinkTimeOptimization
+- `lto`: Links with InterProceduralOptimization/LinkTimeOptimization. The build script does not choose a linker. If you
+  add `-flto=thin` to `CFLAGS`/`CXXFLAGS` with Clang, the final link needs a linker that reads LLVM bitcode. Where
+  `rustc` does not already link with `lld` (for example on aarch64 Linux), set `RUSTFLAGS="-C link-arg=-fuse-ld=lld"`,
+  and the same in `RUSTDOCFLAGS` for doctests.
 - `notls`: Enables to be loaded dynamically, thus disable tls.
 - `stats`: Enables allocation statistics.
 - `libc-api`: Enables libc API backed by snmalloc.
