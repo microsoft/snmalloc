@@ -763,7 +763,7 @@ namespace snmalloc
     }
 
     template<typename Conts, typename CheckInit>
-    SNMALLOC_FAST_PATH void* small_refill(
+    SNMALLOC_SLOW_PATH void* small_refill(
       smallsizeclass_t sizeclass,
       freelist::Iter<>& fast_free_list,
       size_t size) noexcept(noexcept(Conts::failure(0)))
@@ -1305,6 +1305,18 @@ namespace snmalloc
       return start_of_slab;
     }
 
+    /**
+     * Add an object to the remote deallocation cache.  The caller has
+     * reserved the space.  This is out of line so that the deallocation fast
+     * path stays small enough for a compiler to inline it into its callers.
+     */
+    SNMALLOC_SLOW_PATH void dealloc_remote_cached(
+      const PagemapEntry& entry, capptr::Alloc<void> p_tame) noexcept
+    {
+      remote_dealloc_cache.template dealloc<sizeof(Allocator)>(
+        entry.get_slab_metadata(), p_tame, &entropy);
+    }
+
     template<typename CheckInit>
     SNMALLOC_FAST_PATH void dealloc_remote(
       const PagemapEntry& entry, capptr::Alloc<void> p_tame) noexcept
@@ -1322,8 +1334,7 @@ namespace snmalloc
         // Check if we have space for the remote deallocation
         if (SNMALLOC_LIKELY(remote_dealloc_cache.reserve_space(entry)))
         {
-          remote_dealloc_cache.template dealloc<sizeof(Allocator)>(
-            entry.get_slab_metadata(), p_tame, &entropy);
+          dealloc_remote_cached(entry, p_tame);
 #ifdef SNMALLOC_TRACING
           message<1024>(
             "Remote dealloc fast {} ({}, {})",
