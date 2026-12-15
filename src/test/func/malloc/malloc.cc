@@ -187,6 +187,29 @@ void test_reallocarr(
   testlib_free(p);
 }
 
+/**
+ * A zero-sized request (`nmemb == 0` or `size == 0`) follows NetBSD's
+ * `reallocarr`: the old allocation is freed, `*ptr` is set to null and the
+ * call succeeds without changing `errno`.
+ */
+void test_reallocarr_zero(size_t size_old, size_t nmemb, size_t size)
+{
+  void* p = nullptr;
+
+  if (size_old != (size_t)~0)
+    p = testlib_malloc(size_old);
+  START_TEST("reallocarr({}({}), {}, {}) frees", p, size_old, nmemb, size);
+  errno = SUCCESS;
+  int r = testlib_reallocarr(&p, nmemb, size);
+  EXPECT(r == SUCCESS, "reallocarr failed! expected {} got {}\n", SUCCESS, r);
+  EXPECT(errno == SUCCESS, "reallocarr changed errno to {}\n", errno);
+  EXPECT(
+    p == nullptr,
+    "reallocarr with a zero-sized request must set the pointer to null, got "
+    "{}\n",
+    p);
+}
+
 int main(int argc, char** argv)
 {
   UNUSED(argc);
@@ -352,6 +375,17 @@ int main(int argc, char** argv)
     // p must be left untouched on overflow.
     EXPECT(p != nullptr, "reallocarr overflow: ptr should be unchanged\n");
     testlib_free(p);
+  }
+
+  // A zero-sized request frees the old allocation and clears the pointer.
+  test_reallocarr_zero((size_t)~0, 0, 16);
+  test_reallocarr_zero((size_t)~0, 16, 0);
+  for (smallsizeclass_t sc(0); sc < (MAX_SMALL_SIZECLASS_BITS + 4); sc++)
+  {
+    const size_t size = bits::one_at_bit(sc);
+    test_reallocarr_zero(size, 0, size);
+    test_reallocarr_zero(size, size, 0);
+    test_reallocarr_zero(size, 0, 0);
   }
 
   for (smallsizeclass_t sc(0); sc < (MAX_SMALL_SIZECLASS_BITS + 4); sc++)
