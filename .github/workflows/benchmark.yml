@@ -62,7 +62,7 @@ jobs:
           path: bencher.dev.sn.json
 
       # Upload to graphing service
-      - uses: bencherdev/bencher@f80847436d7157936b40525db4c2a1064124f04a
+      - uses: bencherdev/bencher@b2484bc6734c8e6da4fad141bd13527a11da3988
       - name: Upload benchmark results to Bencher
         run: |
           bencher run \
