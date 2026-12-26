@@ -157,13 +157,17 @@ namespace snmalloc::libc
     {
       return set_error_and_return(EOVERFLOW);
     }
+
+    void** ptr = reinterpret_cast<void**>(ptr_);
     if (SNMALLOC_UNLIKELY(sz == 0))
     {
+      // As on NetBSD, free the allocation and set the pointer to null.
+      dealloc(*ptr);
+      *ptr = nullptr;
       errno = err;
       return 0;
     }
 
-    void** ptr = reinterpret_cast<void**>(ptr_);
     void* p = alloc(sz);
     if (SNMALLOC_UNLIKELY(p == nullptr))
     {

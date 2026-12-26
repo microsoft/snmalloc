@@ -187,6 +187,18 @@ void test_reallocarr(
   testlib_free(p);
 }
 
+// A zero-sized request must free `p` and set it to null. A missing free is
+// caught by the `debug_check_empty` at the end of `main`.
+void test_reallocarr_zero(void* p, size_t nmemb, size_t size)
+{
+  START_TEST("reallocarr({}({}), {})", p, nmemb, size);
+  errno = EINVAL;
+  int r = testlib_reallocarr(&p, nmemb, size);
+  EXPECT(r == SUCCESS, "reallocarr failed! expected {} got {}\n", SUCCESS, r);
+  EXPECT(errno == EINVAL, "reallocarr changed errno to {}\n", errno);
+  EXPECT(p == nullptr, "Expected null but got {}", p);
+}
+
 int main(int argc, char** argv)
 {
   UNUSED(argc);
@@ -338,6 +350,12 @@ int main(int argc, char** argv)
 
   test_reallocarr((size_t)~0, 1, 0, SUCCESS, false);
   test_reallocarr((size_t)~0, 1, 16, SUCCESS, false);
+
+  test_reallocarr_zero(nullptr, 0, 16);
+  test_reallocarr_zero(testlib_malloc(0), 0, 16);
+  test_reallocarr_zero(testlib_malloc(16), 0, 16);
+  test_reallocarr_zero(testlib_malloc(16), 16, 0);
+  test_reallocarr_zero(testlib_malloc(MAX_SMALL_SIZECLASS_SIZE * 2), 0, 16);
 
   // reallocarr must report EOVERFLOW when nmemb*size overflows, even when the
   // truncated product is exactly zero. half*half is 2^BITS on 32- and 64-bit.
